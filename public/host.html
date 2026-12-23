@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090b10" />
+  <title>BINGO PARTY · 互動式 BINGO 遊戲</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="ambient-bg">
+    <div class="glow glow-gold"></div>
+    <div class="glow glow-slate"></div>
+  </div>
+  <canvas id="confetti-canvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span class="brand-title">BINGO PARTY</span>
+      <span class="brand-tag" id="brand-tag">主持</span>
+    </div>
+    <div class="topbar-right">
+      <span class="pill hidden" id="pill-status">—</span>
+      <span class="pill hidden" id="pill-players">參加 0 人</span>
+      <span class="pill hidden" id="pill-round">第 1 局</span>
+      <span class="pill" id="pill-connection"><span class="dot reconnecting"></span><span id="connection-text">連線中…</span></span>
+      <button class="icon-btn is-active" id="btn-sound" type="button" title="切換音效">🔊 <span id="sound-label">音效開</span></button>
+      <a class="icon-btn" href="/" title="回到首頁">首頁</a>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 載入中 -->
+    <div id="view-loading" class="loading-box">
+      <div class="spinner"></div>
+      <div id="loading-text">正在連線…</div>
+    </div>
+
+    <!-- 嚴重錯誤 -->
+    <section id="view-error" class="panel error-panel hidden">
+      <div class="error-icon">!</div>
+      <h2 id="error-title" style="font-size: 22px;">無法開啟主持畫面</h2>
+      <p class="muted" id="error-message" style="line-height: 1.7;"></p>
+      <div class="ended-actions">
+        <a class="btn btn-secondary" href="/">回到首頁</a>
+        <button class="btn btn-primary" id="btn-error-reload" type="button">重新整理</button>
+      </div>
+    </section>
+
+    <!-- 雲端版：建立房間 -->
+    <section id="view-create" class="hidden" style="max-width: 920px; margin: 0 auto;">
+      <div class="panel panel-gold panel-pad" style="display: flex; flex-direction: column; gap: 18px;">
+        <div>
+          <div class="section-title" style="margin-bottom: 6px;">建立新房間</div>
+          <h1 style="font-size: clamp(24px, 4vw, 34px); font-weight: 800; letter-spacing: 0.02em;">設定本場 BINGO 規則</h1>
+          <p class="muted" style="margin-top: 8px;">建立後會產生 6 碼房間代碼與 QR Code，分享給賓客即可加入。所有規則由伺服器權威判定。</p>
+        </div>
+        <div class="notice-box">雲端房間與遊戲紀錄將於建立後 24 小時自動刪除，如需留存請自行匯出 Excel。</div>
+        <div id="create-settings"></div>
+        <div id="create-warnings" class="hidden"></div>
+        <div>
+          <div class="section-title">人數與設定建議</div>
+          <div class="rec-table-wrap">
+            <table class="rec-table" id="create-rec-table">
+              <thead>
+                <tr><th>人數</th><th>場景</th><th>盤面</th><th>數字範圍</th><th>勝出條件</th><th>節奏</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <div class="section-title">遊戲規則提醒</div>
+          <ul id="create-rule-notes" class="muted small" style="padding-left: 18px; display: flex; flex-direction: column; gap: 6px;"></ul>
+        </div>
+        <div>
+          <button class="btn btn-primary btn-lg btn-block" id="btn-create" type="button">建立房間並開始主持</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 主持主畫面 -->
+    <div id="host-app" class="host-layout hidden">
+      <div class="host-main">
+        <!-- 大廳 -->
+        <section id="view-lobby" class="host-view hidden">
+          <div class="panel panel-gold panel-pad">
+            <div class="join-grid">
+              <div>
+                <div class="code-label">房間代碼 Room Code</div>
+                <div class="code-display" id="lobby-code">------</div>
+                <div class="join-url-row">
+                  <span class="join-url" id="lobby-url">—</span>
+                  <button class="btn btn-secondary btn-sm" id="btn-copy-lobby-link" type="button">複製連結</button>
+                  <button class="btn btn-secondary btn-sm" id="btn-copy-lobby-code" type="button">複製房號</button>
+                </div>
+                <p class="muted small" style="margin-top: 12px; line-height: 1.7;">
+                  請賓客用手機掃描右側 QR Code，或開啟連結後輸入暱稱加入。<br />
+                  加入後先在大廳等候，主持人按下「開始遊戲」時才會分配專屬 BINGO 卡片。
+                </p>
+              </div>
+              <div class="qr-card qr-loading" id="lobby-qr">
+                <img id="lobby-qr-img" class="hidden" alt="加入房間 QR Code" />
+                <span id="lobby-qr-text">QR Code 產生中…</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel panel-pad">
+            <div class="panel-head">
+              <div class="panel-title">參加玩家</div>
+              <span class="pill" id="lobby-players-count">0 人</span>
+            </div>
+            <div class="player-chips" id="lobby-players"></div>
+            <div class="empty-text hidden" id="lobby-players-empty">尚未有玩家加入，請分享房間代碼或 QR Code。</div>
+            <div style="margin-top: 18px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+              <button class="btn btn-primary btn-lg" id="btn-start" type="button" disabled>開始遊戲</button>
+              <span class="muted small" id="lobby-start-hint">至少需要 1 位玩家加入才能開始遊戲。</span>
+            </div>
+          </div>
+
+          <div class="panel panel-pad">
+            <div class="panel-head">
+              <div>
+                <div class="panel-title">遊戲設定</div>
+                <div class="panel-sub">僅在大廳可修改；調整後立即自動套用，開始遊戲後即鎖定，直到重置下一局。</div>
+              </div>
+              <span class="pill pill-gold" id="lobby-settings-summary">—</span>
+            </div>
+            <div id="lobby-settings"></div>
+            <div id="lobby-warnings" class="warn-box hidden" style="margin-top: 14px;"></div>
+            <div style="margin-top: 16px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+              <span class="muted small" id="lobby-save-hint">設定調整後會立即自動套用。</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 遊戲中 -->
+        <section id="view-playing" class="host-view hidden">
+          <div class="draw-box" id="draw-box">
+            <div class="draw-box-inner">
+              <div class="state-label" id="draw-state-label">準備抽號</div>
+              <div class="draw-number" id="draw-number">--</div>
+              <div class="draw-meta" id="draw-meta"></div>
+            </div>
+          </div>
+
+          <div class="draw-controls">
+            <button class="btn btn-primary btn-xl" id="btn-draw" type="button">抽號碼</button>
+            <button class="btn btn-secondary" id="btn-end" type="button">結束遊戲</button>
+            <button class="btn btn-danger" id="btn-reset" type="button">重置</button>
+            <span class="hint">按 Space 空白鍵也可抽號</span>
+          </div>
+
+          <div class="stats-row">
+            <div class="stat-card"><div class="stat-value gold" id="stat-drawn">0</div><div class="stat-label">已抽號碼</div></div>
+            <div class="stat-card"><div class="stat-value" id="stat-remaining">0</div><div class="stat-label">剩餘號碼</div></div>
+            <div class="stat-card"><div class="stat-value" id="stat-players">0</div><div class="stat-label">參加玩家</div></div>
+            <div class="stat-card"><div class="stat-value blue" id="stat-winners">0</div><div class="stat-label">中獎名額</div></div>
+          </div>
+
+          <div class="panel panel-pad">
+            <div class="panel-head">
+              <div class="panel-title">號碼盤</div>
+              <span class="pill pill-gold" id="playing-settings-summary">—</span>
+            </div>
+            <div class="board" id="board"></div>
+          </div>
+
+          <div class="panel panel-pad">
+            <div class="panel-head">
+              <div class="panel-title">中獎名單</div>
+              <span class="pill" id="playing-winners-count">0 位</span>
+            </div>
+            <div class="winner-list" id="playing-winners"></div>
+            <div class="empty-text hidden" id="playing-winners-empty">尚未有人按下 BINGO，快抽出下一個號碼吧！</div>
+          </div>
+
+          <div class="panel panel-pad">
+            <div class="qr-compact">
+              <div class="qr-card qr-loading" id="playing-qr">
+                <img id="playing-qr-img" class="hidden" alt="加入房間 QR Code" />
+                <span id="playing-qr-text">QR</span>
+              </div>
+              <div style="min-width: 0; flex: 1;">
+                <div class="code-label">房間代碼</div>
+                <div style="font-size: 28px; font-weight: 800; letter-spacing: 0.14em; color: var(--gold-300);" id="playing-code">------</div>
+                <div class="join-url-row" style="margin-top: 6px;">
+                  <span class="join-url" id="playing-url">—</span>
+                  <button class="btn btn-secondary btn-sm" id="btn-copy-playing-link" type="button">複製連結</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 已結束 -->
+        <section id="view-ended" class="host-view hidden">
+          <div class="panel panel-gold panel-pad ended-hero">
+            <div class="ended-badge">🏆</div>
+            <h2 id="ended-title">遊戲結束</h2>
+            <p id="ended-summary">—</p>
+            <div class="ended-actions">
+              <button class="btn btn-primary btn-lg" id="btn-export" type="button">匯出 Excel</button>
+              <button class="btn btn-secondary btn-lg" id="btn-reset-next" type="button">重置下一局</button>
+            </div>
+            <p class="muted small" id="ended-expiry-note"></p>
+          </div>
+
+          <div class="stats-row">
+            <div class="stat-card"><div class="stat-value gold" id="ended-stat-drawn">0</div><div class="stat-label">已抽號碼</div></div>
+            <div class="stat-card"><div class="stat-value" id="ended-stat-total">0</div><div class="stat-label">號碼總數</div></div>
+            <div class="stat-card"><div class="stat-value" id="ended-stat-players">0</div><div class="stat-label">參加玩家</div></div>
+            <div class="stat-card"><div class="stat-value blue" id="ended-stat-winners">0</div><div class="stat-label">中獎人數</div></div>
+          </div>
+
+          <div class="panel panel-pad">
+            <div class="panel-head">
+              <div class="panel-title">中獎名單</div>
+              <span class="pill pill-gold" id="ended-winners-count">0 位</span>
+            </div>
+            <div class="winner-list" id="ended-winners"></div>
+            <div class="empty-text hidden" id="ended-winners-empty">本局沒有中獎者。</div>
+          </div>
+
+          <div class="panel panel-pad">
+            <div class="panel-head">
+              <div class="panel-title">已抽號碼</div>
+              <span class="pill" id="ended-settings-summary">—</span>
+            </div>
+            <div class="board" id="ended-board"></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- 右側即時動態 -->
+      <aside class="host-side hidden" id="host-side">
+        <div class="panel panel-pad" style="padding: 14px;">
+          <div class="side-counters">
+            <div class="counter"><div class="num" id="c-players">0</div><div class="lbl">參加</div></div>
+            <div class="counter c-listen"><div class="num" id="c-listen">0</div><div class="lbl">聽牌</div></div>
+            <div class="counter c-bingo"><div class="num" id="c-bingo">0</div><div class="lbl">BINGO</div></div>
+          </div>
+        </div>
+        <div class="panel panel-pad" style="padding: 16px 14px;">
+          <div class="panel-head" style="margin-bottom: 10px;">
+            <div class="panel-title">即時動態</div>
+            <span class="pill" id="feed-round-pill">第 1 局</span>
+          </div>
+          <div class="feed-list" id="feed-list"></div>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <!-- 確認 Modal -->
+  <div id="confirm-backdrop" class="modal-backdrop hidden"></div>
+  <div id="confirm-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <h3 id="confirm-title">確認</h3>
+    <p id="confirm-message"></p>
+    <div class="modal-actions">
+      <button class="btn btn-secondary btn-sm" id="confirm-cancel" type="button">取消</button>
+      <button class="btn btn-primary btn-sm" id="confirm-ok" type="button">確定</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="./common.js"></script>
+  <script src="./host.js"></script>
+</body>
+</html>

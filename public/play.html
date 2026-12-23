@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090b10" />
+  <title>BINGO PARTY · 互動式 BINGO 遊戲</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="ambient-bg">
+    <div class="glow glow-gold"></div>
+    <div class="glow glow-slate"></div>
+  </div>
+  <canvas id="confetti-canvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span class="brand-title">BINGO PARTY</span>
+      <span class="brand-tag" id="brand-tag">加入遊戲</span>
+    </div>
+    <div class="topbar-right">
+      <span class="pill hidden" id="play-conn-pill"><span class="dot reconnecting"></span><span id="play-conn-text">連線中…</span></span>
+      <button class="icon-btn is-active" id="play-sound" type="button" title="切換音效">🔊 <span id="play-sound-label">音效開</span></button>
+      <a class="icon-btn" href="/" title="回到首頁">首頁</a>
+    </div>
+  </header>
+
+  <main class="play-wrap">
+    <!-- 載入中 -->
+    <div id="view-loading" class="loading-box">
+      <div class="spinner"></div>
+      <div id="loading-text">正在連線…</div>
+    </div>
+
+    <!-- 嚴重錯誤 -->
+    <section id="view-error" class="panel error-panel hidden">
+      <div class="error-icon">!</div>
+      <h2 id="error-title" style="font-size: 22px;">無法加入房間</h2>
+      <p class="muted" id="error-message" style="line-height: 1.7; white-space: pre-line;"></p>
+      <form id="room-code-form" class="entry-form hidden" style="width: 100%; max-width: 320px;">
+        <input class="input input-code" id="error-room-code" maxlength="6" placeholder="輸入房號" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+        <button class="btn btn-primary" type="submit">加入</button>
+      </form>
+      <div class="ended-actions">
+        <a class="btn btn-secondary" href="/">回到首頁</a>
+        <button class="btn btn-primary" id="btn-error-reload" type="button">重新整理</button>
+      </div>
+    </section>
+
+    <!-- 加入房間 -->
+    <section id="view-join" class="panel panel-gold join-panel hidden">
+      <div>
+        <div class="section-title" style="margin-bottom: 6px;">加入房間</div>
+        <h1 id="join-title">加入房間</h1>
+        <p class="muted small" id="join-expiry" style="margin-top: 6px; line-height: 1.6;"></p>
+      </div>
+
+      <div class="join-info-grid">
+        <div class="join-info-cell"><div class="k">房間狀態</div><div class="v" id="join-status">—</div></div>
+        <div class="join-info-cell"><div class="k">盤面・範圍</div><div class="v" id="join-grid">—</div></div>
+        <div class="join-info-cell"><div class="k">勝出條件</div><div class="v" id="join-win">—</div></div>
+        <div class="join-info-cell"><div class="k">參加人數</div><div class="v" id="join-players">—</div></div>
+      </div>
+
+      <form id="join-form" class="join-form-stack">
+        <div class="field">
+          <label for="input-nickname">你的暱稱</label>
+          <input class="input" id="input-nickname" maxlength="16" placeholder="例如：陳大文" autocomplete="nickname" autocapitalize="off" spellcheck="false" />
+          <span class="field-hint">最多 16 個字；加入後先在大廳等候，主持人開始遊戲時才會分配專屬 BINGO 卡片；重新整理頁面會自動恢復。</span>
+        </div>
+        <div id="join-notice" class="notice-box hidden"></div>
+        <button class="btn btn-primary btn-lg btn-block" id="btn-join" type="submit">加入遊戲</button>
+      </form>
+
+      <p class="muted small" style="line-height: 1.7;">
+        玩法：主持人抽出號碼後，點擊手機卡片上亮起的號碼完成連線；達成勝出條件後，<strong style="color: var(--gold-300);">按下 BINGO 按鈕才算中獎</strong>！
+      </p>
+    </section>
+
+    <!-- 遊戲畫面 -->
+    <section id="view-game" class="play-stack hidden">
+      <div class="play-header">
+        <div class="play-user">
+          <span class="brand-dot"></span>
+          <span class="play-nick" id="play-nick">—</span>
+          <span class="pill pill-gold" id="play-room-pill">HOME</span>
+        </div>
+        <div class="play-user">
+          <span class="pill" id="play-round-pill">第 1 局</span>
+          <span class="pill" id="play-score-pill">中獎 0 / 0</span>
+        </div>
+      </div>
+
+      <div class="status-banner" id="status-banner">
+        <span class="badge" id="status-badge">連線中</span>
+        <span id="status-text">正在同步你的遊戲進度…</span>
+      </div>
+
+      <div class="ended-box hidden" id="ended-box"></div>
+
+      <div class="player-meta">
+        <span id="meta-progress-text">已標記 0 / 0 格</span>
+        <span id="meta-lines-text">—</span>
+      </div>
+      <div class="progress-track"><div class="progress-fill" id="progress-fill" style="width: 0%;"></div></div>
+
+      <div class="card-panel" id="card-panel">
+        <div class="player-card-info">
+          <span id="card-settings">—</span>
+          <span id="card-status-text">預覽</span>
+        </div>
+        <div class="card-grid" id="card-grid"></div>
+        <div class="card-waiting hidden" id="card-waiting">
+          <div class="card-waiting-icon">🎴</div>
+          <div class="card-waiting-title">等待主持人開始遊戲</div>
+          <div class="card-waiting-desc">開始遊戲後才會發放你的專屬 BINGO 卡片。</div>
+        </div>
+      </div>
+
+      <div class="feed-line" id="feed-line"></div>
+    </section>
+  </main>
+
+  <!-- BINGO 按鈕（固定在底部） -->
+  <div class="bingo-dock hidden" id="bingo-dock">
+    <button class="bingo-btn" id="bingo-btn" type="button" disabled>
+      <span id="bingo-main">BINGO</span>
+      <span class="sub" id="bingo-sub">達成勝出條件後解鎖</span>
+    </button>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="./common.js"></script>
+  <script src="./play.js"></script>
+</body>
+</html>
