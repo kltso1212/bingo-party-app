@@ -467,6 +467,49 @@ test('輪詢 poll：lastSeq 增量、主持與玩家視角', async () => {
   store.close();
 });
 
+test('抽號揭曉時間：事件與主持快照共用 revealAt／serverNow／pendingDraw，過期後自動清除', async () => {
+  const store = new HomeSqliteStore({ dbPath: ':memory:' });
+  store.init();
+  let nowMs = Date.parse('2026-01-01T00:00:00.000Z');
+  const service = new RoomService({
+    store,
+    mode: 'home',
+    rng: seededRng(30303),
+    now: () => new Date(nowMs),
+  });
+  await service.createRoom({ roomId: 'HOME', hostToken: HOST, settings: engine.DEFAULT_SETTINGS, ttlSeconds: null });
+  await service.join('HOME', { nickname: '甲' });
+  await service.startGame('HOME', HOST);
+
+  const draw = await service.draw('HOME', HOST, 'draw-sync-1');
+  const revealAt = new Date(nowMs + 950).toISOString();
+  assert.equal(draw.hostSnapshot.serverNow, new Date(nowMs).toISOString());
+  assert.ok(draw.hostSnapshot.pendingDraw, '抽號後 950ms 內快照附帶 pendingDraw');
+  assert.equal(draw.hostSnapshot.pendingDraw.number, draw.res.number);
+  assert.equal(draw.hostSnapshot.pendingDraw.drawIndex, 1);
+  assert.equal(draw.hostSnapshot.pendingDraw.revealAt, revealAt);
+  assert.equal(draw.hostSnapshot.pendingDraw.serverNow, new Date(nowMs).toISOString());
+  assert.equal(draw.hostSnapshot.pendingDraw.revealInMs, 950);
+
+  // 400ms 後輪詢：事件與快照都只剩 550ms，且共用同一個 revealAt
+  nowMs += 400;
+  const polled = await service.poll('HOME', { lastSeq: 0, hostToken: HOST });
+  const ev = polled.events.find((e) => e.type === 'number:drawn');
+  assert.ok(ev);
+  assert.equal(ev.payload.revealAt, revealAt);
+  assert.equal(ev.payload.serverNow, new Date(nowMs).toISOString());
+  assert.equal(ev.payload.revealInMs, 550);
+  assert.equal(polled.snapshot.pendingDraw.revealAt, revealAt);
+  assert.equal(polled.snapshot.pendingDraw.revealInMs, 550);
+
+  // 累計 1000ms 後（超過 950ms）：快照不再有 pendingDraw，直接呈現最新號碼
+  nowMs += 600;
+  const after = await service.getHostSnapshot('HOME', HOST);
+  assert.equal(after.pendingDraw, null);
+  assert.ok(after.drawnNumbers.includes(draw.res.number));
+  store.close();
+});
+
 test('全滿模式（5×5）：24 個數字全部標記才可 BINGO，聽牌時只差 1 格', async () => {
   const { service, store } = makeService();
   await newRoom(service, { ...engine.DEFAULT_SETTINGS, gridSize: 5, numberRange: 25, winCondition: 'full_house', targetLines: null, maxWinners: 5 });

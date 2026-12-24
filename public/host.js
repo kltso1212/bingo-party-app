@@ -43,12 +43,14 @@
   const drawUI = {
     phase: 'idle', // idle | rolling | revealed
     number: null,
+    drawIndex: 0, // 已顯示（或滾動中）的抽號序號；用於忽略重連補送的舊事件
     rollStart: 0,
     baseDrawnCount: 0, // 本次抽號前已抽出的數量（滾動期間畫面維持抽號前狀態，不提前公佈）
     tickTimer: null,
     revealTimer: null,
     guardTimer: null,
     pending: null,
+    revealDeadline: null, // 本地時間戳；同一抽號多次收到事件／快照時只取較早者，避免截止時間被往後延
   };
 
   let confirmResolver = null;
@@ -645,9 +647,11 @@
       state.settingsQueued = false;
     }
 
-    // 離開 playing 時清理抽號動畫狀態
-    if (snap.status !== 'playing' && drawUI.phase === 'rolling') {
-      cancelRolling(false);
+    // 離開 playing 時清理抽號動畫狀態；playing 時依伺服器 pendingDraw 對齊揭曉時間
+    if (snap.status !== 'playing') {
+      if (drawUI.phase === 'rolling') cancelRolling(false);
+    } else {
+      syncDrawFromSnapshot(snap);
     }
 
     // 切換主畫面
@@ -1097,6 +1101,27 @@
     for (const text of chips) dom['draw-meta'].appendChild(el('span', { class: 'meta-chip', text }));
   }
 
+  function toMs(value) {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (typeof value === 'string' && value) {
+      const ms = Date.parse(value);
+      return Number.isFinite(ms) ? ms : NaN;
+    }
+    return NaN;
+  }
+
+  /** 由伺服器 payload 換算本地揭曉截止時間（用伺服器時間差可避開各裝置本機時鐘誤差） */
+  function revealDeadlineFor(payload) {
+    const revealAt = toMs(payload && payload.revealAt);
+    const serverNow = toMs(payload && payload.serverNow);
+    if (Number.isFinite(revealAt) && Number.isFinite(serverNow)) {
+      return Date.now() + Math.max(0, revealAt - serverNow);
+    }
+    const inMs = Number(payload && payload.revealInMs);
+    if (Number.isFinite(inMs)) return Date.now() + Math.max(0, Math.min(inMs, DRAW_TIMEOUT_MS));
+    return Date.now() + MIN_ROLL_MS;
+  }
+
   function updateDrawBoxIdle(snap) {
     if (drawUI.phase === 'rolling') return;
     const drawn = snap.drawnNumbers || [];
@@ -1105,6 +1130,7 @@
       if (drawUI.phase !== 'idle') resetDrawUI();
       return;
     }
+    drawUI.drawIndex = Number.isFinite(Number(snap.drawnCount)) ? Number(snap.drawnCount) : drawn.length;
     if (drawUI.phase === 'revealed' && drawUI.number === last) return; // 保留剛揭曉的狀態
     drawUI.phase = 'revealed';
     drawUI.number = last;
@@ -1128,8 +1154,10 @@
     clearDrawTimers();
     drawUI.phase = 'idle';
     drawUI.number = null;
+    drawUI.drawIndex = 0;
     drawUI.pending = null;
     drawUI.baseDrawnCount = 0;
+    drawUI.revealDeadline = null;
     if (!dom['draw-box']) return;
     dom['draw-box'].classList.remove('is-rolling', 'is-revealed');
     dom['draw-number'].textContent = '--';
@@ -1139,20 +1167,15 @@
     dom['btn-draw'].textContent = '抽號號碼';
   }
 
-  function beginRolling(snap) {
-    clearDrawTimers();
-    drawUI.phase = 'rolling';
-    drawUI.rollStart = Date.now();
-    drawUI.pending = null;
-    drawUI.number = null;
-    drawUI.baseDrawnCount = (snap.drawnNumbers || []).length;
-
-    const total = snap.totalNumbers;
-    const drawnSet = new Set(snap.drawnNumbers || []);
+  function rollPool(total, drawnNumbers) {
+    const drawnSet = new Set(drawnNumbers || []);
     const pool = [];
     for (let n = 1; n <= total; n++) if (!drawnSet.has(n)) pool.push(n);
     if (pool.length === 0) for (let n = 1; n <= total; n++) pool.push(n);
+    return pool;
+  }
 
+  function enterRollingUI(pool) {
     dom['draw-box'].classList.remove('is-revealed');
     dom['draw-box'].classList.add('is-rolling');
     dom['draw-state-label'].textContent = '抽號中…';
@@ -1162,10 +1185,50 @@
 
     let tickCount = 0;
     drawUI.tickTimer = setInterval(() => {
+      if (!pool.length) return;
       const pick = pool[Math.floor(Math.random() * pool.length)];
       dom['draw-number'].textContent = String(pick);
       if (tickCount++ % 2 === 0) Sound.tick();
     }, 55);
+  }
+
+  function armReveal(payload, deadline) {
+    if (!payload) return;
+    if (drawUI.revealTimer) clearTimeout(drawUI.revealTimer);
+    if (drawUI.guardTimer) clearTimeout(drawUI.guardTimer);
+    drawUI.revealTimer = null;
+    drawUI.guardTimer = null;
+    drawUI.pending = payload;
+    let at = Number.isFinite(deadline) ? deadline : revealDeadlineFor(payload);
+    const idx = Number(payload.drawIndex);
+    if (
+      Number.isFinite(drawUI.revealDeadline) &&
+      Number.isFinite(idx) &&
+      drawUI.drawIndex &&
+      idx === drawUI.drawIndex
+    ) {
+      at = Math.min(at, drawUI.revealDeadline);
+    }
+    drawUI.revealDeadline = at;
+    const wait = Math.max(0, Math.min(at - Date.now(), DRAW_TIMEOUT_MS));
+    drawUI.revealTimer = setTimeout(() => {
+      drawUI.revealTimer = null;
+      finishReveal(payload);
+    }, wait);
+  }
+
+  function beginRolling(snap) {
+    clearDrawTimers();
+    drawUI.phase = 'rolling';
+    drawUI.drawIndex = null; // 本機先樂觀滾動，實際抽號序號由伺服器事件／快照補上
+    drawUI.rollStart = Date.now();
+    drawUI.pending = null;
+    drawUI.number = null;
+    drawUI.revealDeadline = null;
+    drawUI.baseDrawnCount = (snap.drawnNumbers || []).length;
+
+    const total = snap.totalNumbers || snap.settings.numberRange;
+    enterRollingUI(rollPool(total, snap.drawnNumbers || []));
 
     drawUI.guardTimer = setTimeout(() => {
       if (drawUI.phase === 'rolling') {
@@ -1176,15 +1239,78 @@
     }, DRAW_TIMEOUT_MS);
   }
 
+  /** 由伺服器事件／快照啟動滾動（非抽號端，或用於重新整理後對齊同一個揭曉時間） */
+  function startRemoteRolling(payload, deadline) {
+    clearDrawTimers();
+    drawUI.phase = 'rolling';
+    drawUI.rollStart = Date.now();
+    drawUI.pending = payload;
+    drawUI.number = null;
+    drawUI.revealDeadline = null;
+
+    const snap = state.snapshot;
+    const total = payload.totalNumbers || (snap && (snap.totalNumbers || snap.settings.numberRange)) || 0;
+    const drawn = Array.isArray(payload.drawnNumbers)
+      ? payload.drawnNumbers
+      : (snap && snap.drawnNumbers) || [];
+    const idx = Number.isFinite(Number(payload.drawIndex)) ? Number(payload.drawIndex) : drawn.length;
+    const base = Math.max(0, Math.min(idx - 1, drawn.length));
+    drawUI.drawIndex = idx;
+    drawUI.baseDrawnCount = base;
+
+    enterRollingUI(rollPool(total, drawn.slice(0, base)));
+    armReveal(payload, deadline);
+  }
+
+  /** 快照可能比事件晚到（或重新整理／輪詢）：仍在揭曉窗口內就對齊滾動與截止時間 */
+  function syncDrawFromSnapshot(snap) {
+    if (!snap || snap.status !== 'playing') return;
+    const pending = snap.pendingDraw;
+    if (!pending || typeof pending.number !== 'number') return;
+    const deadline = revealDeadlineFor(pending);
+    if (deadline <= Date.now()) return;
+    const idx = Number.isFinite(Number(pending.drawIndex)) ? Number(pending.drawIndex) : null;
+    if (drawUI.phase === 'revealed' && idx !== null && idx <= drawUI.drawIndex) return;
+
+    if (drawUI.phase === 'rolling') {
+      if (drawUI.drawIndex && idx !== null && idx < drawUI.drawIndex) return;
+      if (drawUI.drawIndex && idx !== null && idx > drawUI.drawIndex) {
+        startRemoteRolling(pending, deadline);
+        return;
+      }
+      if (!drawUI.drawIndex && idx !== null) drawUI.drawIndex = idx;
+      armReveal(pending, deadline);
+      return;
+    }
+    startRemoteRolling(pending, deadline);
+  }
+
   function handleNumberDrawn(payload) {
     if (!payload || typeof payload.number !== 'number') return;
-    // 只有主機正在抽號時才播放揭曉動畫；重連補送或重新整理時由 snapshot 呈現最新號碼
-    if (drawUI.phase !== 'rolling') return;
-    drawUI.pending = payload;
-    const elapsed = Date.now() - drawUI.rollStart;
-    const wait = Math.max(0, MIN_ROLL_MS - elapsed);
-    if (drawUI.revealTimer) clearTimeout(drawUI.revealTimer);
-    drawUI.revealTimer = setTimeout(() => finishReveal(payload), wait);
+    const snap = state.snapshot;
+    if (!snap || snap.status !== 'playing') return;
+    const idx = Number.isFinite(Number(payload.drawIndex)) ? Number(payload.drawIndex) : null;
+    const deadline = revealDeadlineFor(payload);
+
+    // 重連補送或晚到的舊事件：不重播、不回退
+    if (idx !== null && drawUI.drawIndex && idx < drawUI.drawIndex) return;
+    if (drawUI.phase === 'revealed' && idx !== null && idx <= drawUI.drawIndex) return;
+
+    if (drawUI.phase === 'rolling') {
+      if (idx !== null && drawUI.drawIndex && idx > drawUI.drawIndex) {
+        // 滾動期間又有更新的抽號：直接切到最新一次
+        startRemoteRolling(payload, deadline);
+        return;
+      }
+      if (idx !== null && !drawUI.drawIndex) drawUI.drawIndex = idx;
+      armReveal(payload, deadline);
+      if (deadline <= Date.now()) finishReveal(payload);
+      return;
+    }
+
+    // 尚未滾動且揭曉時間已過（例如輪詢晚到）：交給 snapshot 直接呈現最新號碼
+    if (deadline <= Date.now()) return;
+    startRemoteRolling(payload, deadline);
   }
 
   function finishReveal(payload) {
@@ -1192,7 +1318,9 @@
     clearDrawTimers();
     drawUI.phase = 'revealed';
     drawUI.number = payload.number;
+    drawUI.drawIndex = Number.isFinite(Number(payload.drawIndex)) ? Number(payload.drawIndex) : drawUI.drawIndex;
     drawUI.pending = null;
+    drawUI.revealDeadline = null;
 
     dom['draw-box'].classList.remove('is-rolling');
     dom['draw-box'].classList.add('is-revealed');
@@ -1222,7 +1350,9 @@
     drawUI.phase = 'idle';
     drawUI.pending = null;
     drawUI.number = null;
+    drawUI.drawIndex = 0;
     drawUI.baseDrawnCount = 0;
+    drawUI.revealDeadline = null;
     dom['btn-draw'].textContent = '抽號號碼';
     if (restore && state.snapshot && state.snapshot.status === 'playing') {
       renderPlaying(state.snapshot);

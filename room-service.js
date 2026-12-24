@@ -127,8 +127,10 @@ function playerSummary(state, player) {
 /** 主持完整快照 */
 function buildHostSnapshot(state, extra = {}) {
   const total = state.settings.numberRange;
+  const nowMs = Number.isFinite(extra.nowMs) ? extra.nowMs : Date.now();
   const players = logic.listPlayers(state).map((p) => playerSummary(state, p));
   const winners = logic.winnerSummaries(state);
+  const pendingEv = findPendingDrawEvent(state, nowMs);
   return {
     role: 'host',
     mode: extra.mode || 'home',
@@ -159,6 +161,9 @@ function buildHostSnapshot(state, extra = {}) {
     updatedAt: state.updatedAt,
     expiresAt: state.expiresAt || null,
     roundsPlayed: (state.rounds || []).length,
+    serverNow: new Date(nowMs).toISOString(),
+    // 最新一次抽號尚在揭曉時間內時附帶完整 payload，讓主持／舞台端對齊同一個揭曉時間
+    pendingDraw: state.status === 'playing' && pendingEv ? buildNumberDrawnPayload(state, pendingEv, nowMs) : null,
     feed: feedForState(state),
   };
 }
@@ -240,8 +245,9 @@ function buildNumberDrawnPayload(state, ev, nowMs) {
   const drawnNumbers = sameRound ? [...state.drawn] : [];
   const drawnAt = Date.parse(ev.createdAt);
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
-  const revealInMs = Number.isFinite(drawnAt)
-    ? Math.max(0, Math.min(DRAW_REVEAL_MS, drawnAt + DRAW_REVEAL_MS - now))
+  const revealAtMs = Number.isFinite(drawnAt) ? drawnAt + DRAW_REVEAL_MS : null;
+  const revealInMs = revealAtMs !== null
+    ? Math.max(0, Math.min(DRAW_REVEAL_MS, revealAtMs - now))
     : 0;
   return {
     number: ev.payload.number,
@@ -253,8 +259,24 @@ function buildNumberDrawnPayload(state, ev, nowMs) {
     remainingCount: ev.payload.remaining,
     totalNumbers: total,
     at: ev.createdAt,
+    revealAt: revealAtMs !== null ? new Date(revealAtMs).toISOString() : null,
+    serverNow: new Date(now).toISOString(),
     revealInMs,
   };
+}
+
+/** 找出當前局最新一次抽號事件；若仍在揭曉時間內則回傳，否則 null */
+function findPendingDrawEvent(state, nowMs) {
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  for (let i = state.events.length - 1; i >= 0; i--) {
+    const ev = state.events[i];
+    if (ev.roundNo !== state.roundNo) continue;
+    if (ev.type !== 'draw') continue;
+    const drawnAt = Date.parse(ev.createdAt);
+    if (Number.isFinite(drawnAt) && drawnAt + DRAW_REVEAL_MS > now) return ev;
+    return null;
+  }
+  return null;
 }
 
 function toClientEvents(state, events, nowMs) {
@@ -299,8 +321,9 @@ class RoomService {
     return { now: this.now, rng: this.rng };
   }
 
-  hostSnapshot(state) {
-    return buildHostSnapshot(state, { mode: this.mode });
+  hostSnapshot(state, nowMs) {
+    const at = Number.isFinite(nowMs) ? nowMs : this.now().getTime();
+    return buildHostSnapshot(state, { mode: this.mode, nowMs: at });
   }
 
   playerSnapshot(state, player) {
@@ -472,18 +495,19 @@ class RoomService {
   async poll(roomId, { lastSeq = 0, hostToken, playerId, playerSecret } = {}) {
     const state = await this._loadRoom(roomId);
     const since = Number.isFinite(Number(lastSeq)) ? Math.max(0, Math.trunc(Number(lastSeq))) : 0;
+    const nowMs = this.now().getTime();
 
     if (hostToken) {
       logic.assertHost(state, hostToken);
-      const events = toClientEvents(state, state.events.filter((ev) => ev.seq > since), this.now().getTime());
-      return { role: 'host', seq: state.seq, events, snapshot: this.hostSnapshot(state) };
+      const events = toClientEvents(state, state.events.filter((ev) => ev.seq > since), nowMs);
+      return { role: 'host', seq: state.seq, events, snapshot: this.hostSnapshot(state, nowMs) };
     }
 
     const player = logic.authPlayer(state, playerId, playerSecret);
     const events = toClientEvents(
       state,
       state.events.filter((ev) => ev.seq > since && ev.roundNo === state.roundNo),
-      this.now().getTime()
+      nowMs
     );
     return { role: 'player', seq: state.seq, events, snapshot: this.playerSnapshot(state, player) };
   }

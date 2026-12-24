@@ -307,6 +307,7 @@ test('REST API：完整遊玩流程（建房 → 加入 → 設定 → 開始 �
   // 同 drawId 的重送不應產生額外事件
   assert.equal(drawnEvents.length, draws);
   assert.ok(drawnEvents.every((e) => e.payload.revealInMs >= 0 && e.payload.revealInMs <= 950));
+  assert.ok(drawnEvents.every((e) => typeof e.payload.revealAt === 'string' && typeof e.payload.serverNow === 'string'));
   const feedDrawEvents = pollHost.body.events.filter((e) => e.type === 'feed:event' && e.payload.type === 'draw');
   assert.ok(feedDrawEvents.length > 0);
   assert.ok(feedDrawEvents.every((e) => !('number' in e.payload.payload)), 'feed 事件不含抽出號碼');

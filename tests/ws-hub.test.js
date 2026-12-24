@@ -289,6 +289,35 @@ test('WebSocket：玩家重連會取代舊連線（close 4001），host 以 last
   assert.ok(!('number' in (host2.messages.find((m) => m.type === 'room:snapshot').payload.feed.find((e) => e.type === 'draw').payload)));
 });
 
+test('WebSocket：兩個主持端收到同一抽號事件與 pendingDraw，可同步播放揭曉動畫', async (t) => {
+  const { app, wsUrl, hostToken, connect } = await startServer(t, 707);
+  const hostA = connect(wsUrl);
+  const hostB = connect(wsUrl);
+  await Promise.all([hostA.opened, hostB.opened]);
+  hostA.send('host:auth', 'HOME', { hostToken });
+  hostB.send('host:auth', 'HOME', { hostToken });
+  await Promise.all([hostA.waitFor((m) => m.type === 'room:snapshot'), hostB.waitFor((m) => m.type === 'room:snapshot')]);
+
+  await app.service.join('HOME', { nickname: '甲' });
+  await app.service.startGame('HOME', hostToken);
+  hostA.clear();
+  hostB.clear();
+
+  hostA.send('game:draw', 'HOME', { drawId: 'two-hosts-1' });
+  const evA = await hostA.waitFor((m) => m.type === 'number:drawn');
+  const evB = await hostB.waitFor((m) => m.type === 'number:drawn');
+  assert.equal(evA.payload.number, evB.payload.number);
+  assert.equal(evA.payload.drawIndex, evB.payload.drawIndex);
+  assert.equal(evA.payload.revealAt, evB.payload.revealAt, '兩台主持端共用同一個揭曉截止時間');
+  assert.ok(evA.payload.revealAt && evA.payload.serverNow);
+  assert.ok(evA.payload.revealInMs >= 0 && evA.payload.revealInMs <= 950);
+
+  const snapB = await hostB.waitFor((m) => m.type === 'room:snapshot' && m.payload.drawnCount === 1);
+  assert.ok(snapB.payload.pendingDraw, '抽號中的主持快照附帶 pendingDraw，前端可據此對齊動畫');
+  assert.equal(snapB.payload.pendingDraw.number, evA.payload.number);
+  assert.equal(snapB.payload.pendingDraw.revealAt, evA.payload.revealAt);
+});
+
 test('家用伺服器 HTTP：/api/config、/api/rooms 回 HOME 與 hostToken、QR 端點、匯出', async (t) => {
   const { app, base, hostToken } = await startServer(t, 1);
 
