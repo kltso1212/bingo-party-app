@@ -7,3 +7,6 @@ data/
 .vercel
 repomix-output.xml
 *.log
+
+.vercel
+.env*

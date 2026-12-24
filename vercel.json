@@ -9,7 +9,8 @@
   "rewrites": [
     { "source": "/host", "destination": "/host.html" },
     { "source": "/play", "destination": "/play.html" },
-    { "source": "/api/export/results", "destination": "/api/export" }
+    { "source": "/api/export/results", "destination": "/api/export" },
+    { "source": "/api/:path*", "destination": "/api/index?__path=/api/:path*" }
   ],
   "headers": [
     {

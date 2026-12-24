@@ -67,10 +67,19 @@ async function runVercel(req, res, options = {}) {
     return;
   }
 
+  const query = buildQuery(req, url);
+  let resolvedPath = options.pathOverride || url.pathname;
+  if (!options.pathOverride && query.__path) {
+    if (resolvedPath === '/api/index') {
+      resolvedPath = String(query.__path);
+    }
+    delete query.__path;
+  }
+
   const result = await handleApi({
     method: req.method,
-    path: options.pathOverride || url.pathname,
-    query: buildQuery(req, url),
+    path: resolvedPath,
+    query,
     headers: req.headers || {},
     body: req.body,
     ip: getIp(req),
