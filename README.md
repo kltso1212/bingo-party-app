@@ -9,7 +9,7 @@
 - 🏠 **家用版**：單一 Node.js 程式 + SQLite + WebSocket，區網內穩定零延遲
 - ☁️ **雲端版**：Vercel Serverless + Upstash Redis／Vercel KV，短輪詢同步，免維運即可對外分享
 
-> 🔗 **線上 Demo**：<https://bingo-party-app.vercel.app>
+> 🔗 **線上 Demo**：<https://the-interactive-bingo-game.vercel.app>
 
 ---
 
@@ -202,9 +202,9 @@ npm run start:cloud
 
 ## Demo
 
-- **線上體驗**：<https://bingo-party-app.vercel.app>
-  - 主持畫面：<https://bingo-party-app.vercel.app/host>（建立房間）
-  - 玩家加入：<https://bingo-party-app.vercel.app/play>（輸入 6 碼房號）
+- **線上體驗**：<https://the-interactive-bingo-game.vercel.app>
+  - 主持畫面：<https://the-interactive-bingo-game.vercel.app/host>（建立房間）
+  - 玩家加入：<https://the-interactive-bingo-game.vercel.app/play>（輸入 6 碼房號）
 - **本機試玩**：
 
   ```bash
