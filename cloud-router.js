@@ -11,6 +11,9 @@
  *   POST   /api/rooms                        建立房間（雲端）／取得 HOME 房間與主持權杖（家用）
  *   GET    /api/rooms/:id/public             加入前公開資訊
  *   GET    /api/rooms/:id                    主持完整快照（X-Host-Token）
+ *   GET    /api/rooms/:id/stage              舞台觀眾模式快照（X-Stage-Pin，4 位 PIN）
+ *   POST   /api/rooms/:id/stage-pin          主持設定／變更舞台觀眾 PIN（X-Host-Token）
+ *   GET    /api/rooms/:id/qr                 加入 QR Code（X-Host-Token 或舞台 X-Stage-Pin）
  *   PATCH  /api/rooms/:id/settings           更新設定（限大廳）
  *   POST   /api/rooms/:id/start | draw | end | reset
  *   POST   /api/rooms/:id/join | mark | claim
@@ -20,6 +23,7 @@
 
 const crypto = require('crypto');
 const engine = require('./bingo-engine');
+const logic = require('./room-logic');
 const { GameError } = require('./game-error');
 const { buildResultsXlsx } = require('./results-export');
 
@@ -34,6 +38,9 @@ const LIMITS = {
   playerPerMinute: 180,
   hostPerMinute: 300,
   pollPerMinute: 180,
+  stageAuthPerMinute: 60, // 每房每 IP 的舞台 PIN 驗證（GET /stage）次數上限
+  stageFailPerMinute: 10, // 每房每 IP 的 PIN 錯誤次數上限（降低 4 位數暴力猜測）
+  stagePollPerMinute: 600, // 舞台裝置共用場地 IP，輪詢額度需高於一般玩家
   createRoomPerTenMinutes: 10,
   windowSeconds: 60,
   createWindowSeconds: 600,
@@ -122,6 +129,7 @@ function shortHash(value) {
 function readCredential(query, headers) {
   return {
     hostToken: String(getHeader(headers, 'x-host-token') || query.hostToken || ''),
+    stagePin: String(getHeader(headers, 'x-stage-pin') || ''),
     playerId: String(getHeader(headers, 'x-player-id') || query.playerId || ''),
     playerSecret: String(getHeader(headers, 'x-player-secret') || query.playerSecret || ''),
   };
@@ -188,6 +196,19 @@ function xlsxResponse(result) {
 }
 
 /**
+ * 組出玩家加入連結（供主持／舞台取得 QR Code 與舞台大廳顯示）。
+ * 家用版：請求來自 localhost 時改用 ctx.lanOrigin（手機可連的區網網址），避免 QR Code 指向 localhost。
+ */
+function buildJoinUrl(ctx, headers, roomId) {
+  const hostHeader = getHeader(headers, 'x-forwarded-host') || getHeader(headers, 'host') || 'localhost';
+  const proto = (getHeader(headers, 'x-forwarded-proto') || 'http').split(',')[0].trim();
+  const hostOnly = hostHeader.split(',')[0].trim();
+  const isLocalHost = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(hostOnly);
+  const origin = isLocalHost && ctx.lanOrigin ? ctx.lanOrigin : `${proto}://${hostOnly}`;
+  return `${origin}/play?room=${encodeURIComponent(roomId)}`;
+}
+
+/**
  * @param {object} ctx
  * @param {string} ctx.method
  * @param {string} ctx.path        例如 '/api/rooms/HOME/draw'
@@ -247,12 +268,25 @@ async function handleApi(ctx) {
       const cred = readCredential(query, headers);
 
       if (action === 'poll') {
+        if (cred.stagePin) {
+          // 舞台 PIN 為共用憑證，輪詢改以來源 IP 計數並給予較高額度（場地多台投影裝置）
+          return rateLimit(`poll-stage:${roomId}:${ip}`, LIMITS.stagePollPerMinute, LIMITS.windowSeconds);
+        }
         const who = cred.hostToken
           ? `host:${shortHash(cred.hostToken)}`
           : cred.playerId
             ? `player:${shortHash(`${cred.playerId}:${cred.playerSecret}`)}`
             : `ip:${ip}`;
         return rateLimit(`poll:${roomId}:${who}`, LIMITS.pollPerMinute, LIMITS.windowSeconds);
+      }
+
+      if (action === 'stage') {
+        return rateLimit(`stage-auth:${roomId}:${ip}`, LIMITS.stageAuthPerMinute, LIMITS.windowSeconds);
+      }
+
+      if (action === 'qr' && !cred.hostToken && cred.stagePin) {
+        // 舞台端以 PIN 取得加入 QR Code，套用舞台驗證額度與錯誤 PIN 限流
+        return rateLimit(`stage-auth:${roomId}:${ip}`, LIMITS.stageAuthPerMinute, LIMITS.windowSeconds);
       }
 
       if (action === 'join') {
@@ -323,24 +357,42 @@ async function handleApi(ctx) {
         const fixed = ctx.fixedRoom || { roomId: 'HOME', hostToken: '' };
         if (!fixed.hostToken) return errorResponse(500, 'CONFIG', '家用版尚未初始化主持權杖');
         const snapshot = await service.getHostSnapshot(fixed.roomId, fixed.hostToken);
-        return jsonResponse(200, { ok: true, mode, roomId: fixed.roomId, hostToken: fixed.hostToken, expiresAt: null, snapshot });
+        return jsonResponse(200, {
+          ok: true,
+          mode,
+          roomId: fixed.roomId,
+          hostToken: fixed.hostToken,
+          stagePin: fixed.stagePin || null,
+          expiresAt: null,
+          snapshot,
+        });
       }
 
       // 雲端：單 IP 建房頻率限制已於 rateLimitForRoute() 處理
       const check = engine.normalizeSettings(body.settings || engine.DEFAULT_SETTINGS);
       if (!check.ok) return errorResponse(400, 'VALIDATION', check.errors.join('；'));
+      if (body.stagePin === undefined || body.stagePin === null || body.stagePin === '') {
+        return errorResponse(400, 'VALIDATION', '開房時必須設定 4 位數字的舞台觀眾 PIN 碼');
+      }
+      let stagePin;
+      try {
+        stagePin = logic.normalizeStagePin(body.stagePin);
+      } catch (err) {
+        return errorResponse(400, 'VALIDATION', err.message);
+      }
 
       const hostToken = generateHostToken();
       const ttlSeconds = service.store.ttlSeconds || 86400;
       for (let attempt = 0; attempt < 12; attempt++) {
         const roomId = generateRoomCode();
-        const created = await service.createRoom({ roomId, hostToken, settings: check.settings, ttlSeconds });
+        const created = await service.createRoom({ roomId, hostToken, stagePin, settings: check.settings, ttlSeconds });
         if (created.created) {
           return jsonResponse(201, {
             ok: true,
             mode,
             roomId,
             hostToken,
+            stagePin,
             expiresAt: created.state.expiresAt,
             snapshot: created.hostSnapshot,
           });
@@ -386,16 +438,22 @@ async function handleApi(ctx) {
         return jsonResponse(200, { ok: true, room: info });
       }
 
+      // 舞台觀眾模式快照（X-Stage-Pin）
+      if (action === 'stage') {
+        if (method !== 'GET') return errorResponse(405, 'METHOD_NOT_ALLOWED', '不支援的請求方法');
+        const snapshot = await service.getStageSnapshot(roomId, getHeader(headers, 'x-stage-pin'));
+        // 一併回傳加入連結，舞台大廳即使 QR Code 請求失敗也能顯示正確網址
+        return jsonResponse(200, { ok: true, joinUrl: buildJoinUrl(ctx, headers, roomId), snapshot });
+      }
+
       if (action === 'qr') {
         if (method !== 'GET') return errorResponse(405, 'METHOD_NOT_ALLOWED', '不支援的請求方法');
-        await service.authenticateHost(roomId, getHeader(headers, 'x-host-token') || query.hostToken);
-        const hostHeader = getHeader(headers, 'x-forwarded-host') || getHeader(headers, 'host') || 'localhost';
-        const proto = (getHeader(headers, 'x-forwarded-proto') || 'http').split(',')[0].trim();
-        const hostOnly = hostHeader.split(',')[0].trim();
-        const isLocalHost = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(hostOnly);
-        // 家用版：主持人在本機以 localhost 開啟時，QR Code 改用手機可連的區網網址
-        const origin = isLocalHost && ctx.lanOrigin ? ctx.lanOrigin : `${proto}://${hostOnly}`;
-        const joinUrl = `${origin}/play?room=${encodeURIComponent(roomId)}`;
+        const hostTok = getHeader(headers, 'x-host-token') || query.hostToken;
+        const stagePin = getHeader(headers, 'x-stage-pin');
+        if (hostTok) await service.authenticateHost(roomId, hostTok);
+        else if (stagePin) await service.authenticateStage(roomId, stagePin);
+        else await service.authenticateHost(roomId, '');
+        const joinUrl = buildJoinUrl(ctx, headers, roomId);
         const QRCode = require('qrcode');
         const dataUrl = await QRCode.toDataURL(joinUrl, {
           errorCorrectionLevel: 'M',
@@ -412,6 +470,7 @@ async function handleApi(ctx) {
         const result = await service.poll(roomId, {
           lastSeq: query.lastSeq,
           hostToken: cred.hostToken || undefined,
+          stagePin: cred.stagePin || undefined,
           playerId: cred.playerId,
           playerSecret: cred.playerSecret,
         });
@@ -500,6 +559,16 @@ async function handleApi(ctx) {
         const out = await service.resetRoom(roomId, hostToken());
         return jsonResponse(200, { ok: true, snapshot: out.hostSnapshot });
       }
+      if (action === 'stage-pin' && method === 'POST') {
+        const b = body();
+        const out = await service.setStagePin(roomId, hostToken(), b.pin);
+        // 家用版同步更新 fixedRoom 的目前 PIN，讓主持重新整理時仍取得同一組 PIN
+        if (mode === 'home' && ctx.fixedRoom) ctx.fixedRoom.stagePin = out.stagePin;
+        if (typeof ctx.onStagePinChanged === 'function') {
+          try { ctx.onStagePinChanged(roomId); } catch (_) { /* ignore */ }
+        }
+        return jsonResponse(200, { ok: true, stagePin: out.stagePin });
+      }
 
       return errorResponse(404, 'NOT_FOUND', '找不到 API 路徑');
     }
@@ -507,6 +576,14 @@ async function handleApi(ctx) {
     return errorResponse(404, 'NOT_FOUND', '找不到 API 路徑');
   } catch (err) {
     if (err instanceof GameError) {
+      // 4 位數 PIN 空間較小：雲端版對錯誤 PIN 額外累計失敗次數，超過即回 429 減緩暴力猜測
+      if (err.code === 'BAD_STAGE_PIN' && mode === 'cloud' && rateLimiter && segments.length === 3 && segments[0] === 'rooms') {
+        const roomId = normalizeRoomId(segments[1]);
+        const fail = await rateLimiter.hit(`stage-fail:${roomId}:${ip}`, LIMITS.stageFailPerMinute, LIMITS.windowSeconds);
+        if (!fail.allowed) {
+          return errorResponse(429, 'RATE_LIMITED', 'PIN 碼嘗試次數過多，請稍後再試', { 'Retry-After': String(fail.retryAfterSeconds) });
+        }
+      }
       return errorResponse(err.status || 400, err.code || 'ERROR', err.message);
     }
     logger.error('[api] 未預期錯誤：', err);

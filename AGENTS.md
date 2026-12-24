@@ -22,6 +22,8 @@
 
 - 無 CI/CD 設定（沒有 `.github/` 或 pipeline）。品質閘門就是 `npm test`，提交前務必執行。
 - 部署：Vercel 由 `vercel.json` 決定路由與標頭（`api/index.js` 為 catch-all、`api/export.js` 處理匯出）；家用 Docker 預設 `APP_MODE=home`，健康檢查為 `GET /api/health`。
+- **後端沒有熱重載（常見假故障）**：改完 `server.js`、`cloud-router.js`、`room-service.js`、`room-logic.js`、`store.js`、`ws-hub.js` 後必須重啟 `npm start`；舊 process 仍會執行舊版程式碼與舊 schema。另外 `server.js` 遇埠號被佔用會自動改聽下一個埠（3000 → 3001…），若瀏覽器仍連 3000 就會打到舊 server，症狀包括「舞台 QR Code 產生失敗、加入網址仍是 localhost、新 API 回 401／404、PIN 驗證失敗」。偵錯前先確認監聽埠與 process（Windows：`Get-NetTCPConnection -State Listen | Where-Object LocalPort -eq 3000`，再用 `Get-CimInstance Win32_Process -Filter "ProcessId=<pid>"` 看命令列），先停掉舊 `node server.js` 再重啟。
+- **QR Code／加入網址不可 fallback 到 localhost**：`cloud-router.js` 的 `buildJoinUrl(ctx, headers, roomId)` 在家用版收到 localhost／127.0.0.1 Host 時會改用 `ctx.lanOrigin`（`LAN_ORIGIN` 或自動偵測區網 IP）；主持與舞台的 QR Code、舞台登入回應的 `joinUrl` 都必須走這個 helper。前端 `stage.js` 不可用 `window.location.origin` 當失敗 fallback，QR 請求失敗也不可永久快取錯誤狀態，必須顯示重試。
 
 ## 2. 架構與模組邊界
 

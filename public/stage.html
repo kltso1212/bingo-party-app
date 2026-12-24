@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090b10" />
+  <title>BINGO PARTY · 舞台投影</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="stage-page">
+  <div class="ambient-bg">
+    <div class="glow glow-gold"></div>
+    <div class="glow glow-slate"></div>
+  </div>
+  <canvas id="confetti-canvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span class="brand-title">BINGO PARTY</span>
+      <span class="brand-tag">舞台投影 · 觀眾模式</span>
+    </div>
+    <div class="topbar-right">
+      <span class="pill hidden" id="pill-status">—</span>
+      <span class="pill hidden" id="pill-players">參加 0 人</span>
+      <span class="pill hidden" id="pill-round">第 1 局</span>
+      <span class="pill" id="pill-connection"><span class="dot reconnecting"></span><span id="connection-text">連線中…</span></span>
+      <button class="icon-btn is-active" id="btn-sound" type="button" title="切換音效">🔊 <span id="sound-label">音效開</span></button>
+      <button class="icon-btn" id="btn-fullscreen" type="button" title="切換全螢幕">⛶ 全螢幕</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 觀眾模式登入：輸入房號與 4 位 PIN -->
+    <section id="view-login" class="panel panel-gold panel-pad stage-login hidden">
+      <div class="stage-login-head">
+        <div class="stage-login-badge">📺 觀眾模式</div>
+        <h1 class="stage-login-title">進入舞台投影</h1>
+        <p class="muted stage-login-sub">輸入房間代碼與主持人開房時設定的 4 位 PIN 碼，即可觀看唯讀投影畫面（抽號動畫、號碼盤、中獎名單與即時動態）。</p>
+      </div>
+      <form id="stage-login-form" class="stage-login-form" autocomplete="off" novalidate>
+        <label class="field" for="login-room">
+          <span class="field-label">房間代碼 Room Code</span>
+          <input id="login-room" class="input stage-login-input" type="text" maxlength="12" placeholder="例如 HOME 或 6 碼房號" autocapitalize="characters" spellcheck="false" />
+        </label>
+        <label class="field" for="login-pin">
+          <span class="field-label">舞台觀眾 PIN（4 位數字）</span>
+          <input id="login-pin" class="input stage-login-input stage-login-pin" type="text" inputmode="numeric" maxlength="4" pattern="\d{4}" placeholder="••••" autocomplete="off" />
+        </label>
+        <div id="login-error" class="warn-box hidden" role="alert"></div>
+        <button class="btn btn-primary btn-lg btn-block" id="btn-stage-login" type="submit">進入舞台投影</button>
+        <p class="muted small" style="text-align: center; margin-top: 4px;">PIN 碼由主持人在開房或主持畫面「舞台觀眾 PIN」設定；舞台端沒有任何遊戲操作權限。</p>
+      </form>
+    </section>
+
+    <div id="view-loading" class="loading-box">
+      <div class="spinner"></div>
+      <div id="loading-text">正在連線…</div>
+    </div>
+
+    <section id="view-error" class="panel error-panel hidden">
+      <div class="error-icon">!</div>
+      <h2 id="error-title" style="font-size: 22px;">無法開啟舞台投影</h2>
+      <p class="muted" id="error-message" style="line-height: 1.7;"></p>
+      <div class="ended-actions">
+        <button class="btn btn-primary" id="btn-error-reload" type="button">重新整理</button>
+      </div>
+    </section>
+
+    <div id="stage-app" class="stage-layout hidden">
+      <div class="stage-main">
+        <!-- 大廳等待 -->
+        <section id="view-lobby" class="host-view hidden">
+          <div class="panel panel-gold panel-pad stage-lobby">
+            <div class="code-label">房間代碼 Room Code</div>
+            <div class="code-display stage-code" id="lobby-code">------</div>
+            <div class="stage-lobby-url" id="lobby-url">—</div>
+            <div class="qr-card qr-loading stage-lobby-qr" id="lobby-qr">
+              <img id="lobby-qr-img" class="hidden" alt="加入房間 QR Code" />
+              <span id="lobby-qr-text">QR Code 產生中…</span>
+            </div>
+            <p class="muted small">請賓客用手機掃描上方 QR Code 或開啟加入連結輸入暱稱加入。</p>
+            <div class="stage-lobby-status">
+              <span class="pill pill-gold" id="lobby-players-count">0 人</span>
+              <span class="pill" id="lobby-settings-summary">—</span>
+            </div>
+            <p class="stage-wait" id="lobby-hint">等待主持人開始遊戲…</p>
+          </div>
+        </section>
+
+        <!-- 遊戲中 -->
+        <section id="view-playing" class="host-view hidden">
+          <div class="draw-box" id="draw-box">
+            <div class="draw-box-inner">
+              <div class="state-label" id="draw-state-label">準備抽號</div>
+              <div class="draw-number" id="draw-number">--</div>
+              <div class="draw-meta" id="draw-meta"></div>
+            </div>
+          </div>
+
+          <div class="stats-row">
+            <div class="stat-card"><div class="stat-value gold" id="stat-drawn">0</div><div class="stat-label">已抽號碼</div></div>
+            <div class="stat-card"><div class="stat-value" id="stat-remaining">0</div><div class="stat-label">剩餘號碼</div></div>
+            <div class="stat-card"><div class="stat-value" id="stat-players">0</div><div class="stat-label">參加玩家</div></div>
+            <div class="stat-card"><div class="stat-value blue" id="stat-winners">0</div><div class="stat-label">中獎名額</div></div>
+          </div>
+
+          <div class="panel panel-pad">
+            <div class="panel-head">
+              <div class="panel-title">號碼盤</div>
+              <span class="pill pill-gold" id="playing-settings-summary">—</span>
+            </div>
+            <div class="board" id="board"></div>
+          </div>
+
+          <div class="panel panel-pad">
+            <div class="panel-head">
+              <div class="panel-title">中獎名單</div>
+              <span class="pill" id="playing-winners-count">0 位</span>
+            </div>
+            <div class="winner-list" id="playing-winners"></div>
+            <div class="empty-text hidden" id="playing-winners-empty">尚未有人按下 BINGO，快抽出下一個號碼吧！</div>
+          </div>
+        </section>
+
+        <!-- 已結束 -->
+        <section id="view-ended" class="host-view hidden">
+          <div class="panel panel-gold panel-pad ended-hero">
+            <div class="ended-badge">🏆</div>
+            <h2 id="ended-title">遊戲結束</h2>
+            <p id="ended-summary">—</p>
+          </div>
+
+          <div class="stats-row">
+            <div class="stat-card"><div class="stat-value gold" id="ended-stat-drawn">0</div><div class="stat-label">已抽號碼</div></div>
+            <div class="stat-card"><div class="stat-value" id="ended-stat-total">0</div><div class="stat-label">號碼總數</div></div>
+            <div class="stat-card"><div class="stat-value" id="ended-stat-players">0</div><div class="stat-label">參加玩家</div></div>
+            <div class="stat-card"><div class="stat-value blue" id="ended-stat-winners">0</div><div class="stat-label">中獎人數</div></div>
+          </div>
+
+          <div class="panel panel-pad">
+            <div class="panel-head">
+              <div class="panel-title">中獎名單</div>
+              <span class="pill pill-gold" id="ended-winners-count">0 位</span>
+            </div>
+            <div class="winner-list" id="ended-winners"></div>
+            <div class="empty-text hidden" id="ended-winners-empty">本局沒有中獎者。</div>
+          </div>
+
+          <div class="panel panel-pad">
+            <div class="panel-head">
+              <div class="panel-title">已抽號碼</div>
+              <span class="pill" id="ended-settings-summary">—</span>
+            </div>
+            <div class="board" id="ended-board"></div>
+          </div>
+        </section>
+      </div>
+
+      <aside class="stage-side" id="stage-side">
+        <div class="panel panel-pad" style="padding: 14px;">
+          <div class="side-counters">
+            <div class="counter"><div class="num" id="c-players">0</div><div class="lbl">參加</div></div>
+            <div class="counter c-listen"><div class="num" id="c-listen">0</div><div class="lbl">聽牌</div></div>
+            <div class="counter c-bingo"><div class="num" id="c-bingo">0</div><div class="lbl">BINGO</div></div>
+          </div>
+        </div>
+        <div class="panel panel-pad" style="padding: 16px 14px;">
+          <div class="panel-head" style="margin-bottom: 10px;">
+            <div class="panel-title">即時動態</div>
+            <span class="pill" id="feed-round-pill">第 1 局</span>
+          </div>
+          <div class="feed-list" id="feed-list"></div>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <script src="./common.js"></script>
+  <script src="./stage.js"></script>
+</body>
+</html>

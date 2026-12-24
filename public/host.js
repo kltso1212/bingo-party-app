@@ -17,6 +17,8 @@
     meta: null,
     roomId: null,
     hostToken: null,
+    stagePin: null,
+    stagePinPending: false,
     snapshot: null,
     transport: null,
     forms: {},
@@ -62,7 +64,7 @@
       'brand-tag', 'pill-status', 'pill-players', 'pill-round', 'pill-connection', 'connection-text',
       'btn-sound', 'sound-label',
       'view-loading', 'loading-text', 'view-error', 'error-title', 'error-message', 'btn-error-reload',
-      'view-create', 'create-settings', 'create-warnings', 'create-rec-table', 'create-rule-notes', 'btn-create',
+      'view-create', 'create-settings', 'create-stage-pin', 'create-warnings', 'create-rec-table', 'create-rule-notes', 'btn-create',
       'host-app', 'host-side',
       'view-lobby', 'lobby-code', 'lobby-url', 'btn-copy-lobby-link', 'btn-copy-lobby-code',
       'lobby-qr', 'lobby-qr-img', 'lobby-qr-text', 'lobby-players-count', 'lobby-players', 'lobby-players-empty',
@@ -130,6 +132,70 @@
 
   function fallbackJoinUrl(roomId) {
     return `${window.location.origin}/play?room=${encodeURIComponent(roomId || '')}`;
+  }
+
+  function persistSessionCreds() {
+    if (!state.roomId || !state.hostToken) return;
+    saveCreds({
+      roomId: state.roomId,
+      hostToken: state.hostToken,
+      stagePin: state.stagePin || null,
+      mode: state.config ? state.config.mode : 'home',
+    });
+  }
+
+  function generateStagePin() {
+    return String(Math.floor(1000 + Math.random() * 9000));
+  }
+
+  function isValidStagePin(pin) {
+    return /^\d{4}$/.test(String(pin || ''));
+  }
+
+  /** 同步主持畫面上所有「舞台觀眾 PIN」顯示欄位 */
+  function syncStagePinUI() {
+    const pin = state.stagePin || '----';
+    document.querySelectorAll('.stage-pin-display').forEach((node) => {
+      node.textContent = pin;
+    });
+    document.querySelectorAll('.stage-pin-edit').forEach((input) => {
+      input.disabled = !state.roomId || Boolean(state.stagePinPending);
+    });
+    document.querySelectorAll('.btn-save-stage-pin').forEach((btn) => {
+      btn.disabled = !state.roomId || Boolean(state.stagePinPending);
+    });
+  }
+
+  /** 主持更新舞台觀眾 PIN（舊 PIN 立即失效，已連線舞台會被切斷） */
+  async function updateStagePin(rawPin) {
+    if (state.stagePinPending) return false;
+    const pin = String(rawPin || '').trim();
+    if (!isValidStagePin(pin)) {
+      toast('舞台觀眾 PIN 必須是 4 位數字', { type: 'error' });
+      Sound.error();
+      return false;
+    }
+    state.stagePinPending = true;
+    syncStagePinUI();
+    try {
+      const res = await api('POST', `/api/rooms/${encodeURIComponent(state.roomId)}/stage-pin`, {
+        headers: { 'X-Host-Token': state.hostToken },
+        body: { pin },
+      });
+      state.stagePin = (res && res.stagePin) || pin;
+      persistSessionCreds();
+      document.querySelectorAll('.stage-pin-edit').forEach((input) => { input.value = ''; });
+      toast(`舞台觀眾 PIN 已更新為 ${state.stagePin}，舊 PIN 已失效`, { type: 'success', duration: 3600 });
+      return true;
+    } catch (err) {
+      Sound.error();
+      if (await handleAuthActionError(err)) return false;
+      toast(err.message || '更新舞台 PIN 失敗，請稍後再試', { type: 'error', duration: 3600 });
+      return false;
+    } finally {
+      state.stagePinPending = false;
+      syncStagePinUI();
+    }
   }
 
   function normalizeClientSettings(s) {
@@ -391,6 +457,11 @@
     state.createDraft = normalizeClientSettings(state.meta && state.meta.defaults);
     form.set(state.createDraft);
 
+    // 建立房間時預填一組隨機 4 位舞台觀眾 PIN（可自行修改）
+    if (dom['create-stage-pin'] && !dom['create-stage-pin'].value) {
+      dom['create-stage-pin'].value = generateStagePin();
+    }
+
     // 建議表
     const tbody = dom['create-rec-table'].querySelector('tbody');
     tbody.textContent = '';
@@ -439,11 +510,18 @@
       Sound.error();
       return;
     }
+    const stagePin = (dom['create-stage-pin'] ? dom['create-stage-pin'].value : '').trim();
+    if (!isValidStagePin(stagePin)) {
+      toast('請設定 4 位數字的舞台觀眾 PIN', { type: 'error' });
+      Sound.error();
+      if (dom['create-stage-pin']) dom['create-stage-pin'].focus();
+      return;
+    }
     Sound.unlock();
     setBusy(dom['btn-create'], true, '建立房間中…');
     try {
-      const res = await api('POST', '/api/rooms', { body: { settings } });
-      const creds = { roomId: res.roomId, hostToken: res.hostToken, mode: 'cloud' };
+      const res = await api('POST', '/api/rooms', { body: { settings, stagePin } });
+      const creds = { roomId: res.roomId, hostToken: res.hostToken, stagePin: res.stagePin || stagePin, mode: 'cloud' };
       saveCreds(creds);
       try { history.replaceState(null, '', `/host?room=${encodeURIComponent(creds.roomId)}`); } catch (_) { /* ignore */ }
       showLoading('正在開啟房間…');
@@ -478,6 +556,9 @@
     state.sessionGen += 1;
     state.roomId = creds.roomId;
     state.hostToken = creds.hostToken;
+    state.stagePin = creds.stagePin || null;
+    state.stagePinPending = false;
+    syncStagePinUI();
     state.snapshot = null;
     state.qr = null;
     state.qrPending = false;
@@ -527,7 +608,7 @@
     try {
       closeTransport();
       const res = await api('POST', '/api/rooms', { body: {} });
-      const creds = { roomId: res.roomId, hostToken: res.hostToken, mode: 'home' };
+      const creds = { roomId: res.roomId, hostToken: res.hostToken, stagePin: res.stagePin || null, mode: 'home' };
       saveCreds(creds);
       toast(reason || '伺服器已重新啟動，已重新取得主持權限', { type: 'info', duration: 3600 });
       startSession(creds, res.snapshot);
@@ -677,6 +758,7 @@
 
     updateTopbar(snap);
     updateSide(snap);
+    syncStagePinUI();
     renderFeed();
 
     // 狀態轉換的音效／彩帶（僅即時轉換，不隨重新整理重播）
@@ -1682,6 +1764,36 @@
       toast(ok ? `已複製房號 ${state.roomId}` : '複製失敗，請手動複製房號', { type: ok ? 'success' : 'error' });
     });
 
+    if (dom['create-stage-pin']) {
+      dom['create-stage-pin'].addEventListener('input', () => {
+        const el = dom['create-stage-pin'];
+        const digits = el.value.replace(/\D/g, '').slice(0, 4);
+        if (el.value !== digits) el.value = digits;
+      });
+    }
+
+    document.querySelectorAll('.stage-pin-edit').forEach((input) => {
+      input.addEventListener('input', () => {
+        const digits = input.value.replace(/\D/g, '').slice(0, 4);
+        if (input.value !== digits) input.value = digits;
+      });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          updateStagePin(input.value);
+        }
+      });
+    });
+    document.querySelectorAll('.btn-save-stage-pin').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const row = btn.closest('.join-url-row');
+        const input = row ? row.querySelector('.stage-pin-edit') : null;
+        if (!input) return;
+        if (!throttled('stage-pin', 900)) return;
+        updateStagePin(input.value);
+      });
+    });
+
     dom['confirm-ok'].addEventListener('click', () => closeConfirm(true));
     dom['confirm-cancel'].addEventListener('click', () => closeConfirm(false));
     dom['confirm-backdrop'].addEventListener('click', () => closeConfirm(false));
@@ -1721,7 +1833,7 @@
     showLoading('正在連線到家用主機…');
     try {
       const res = await api('POST', '/api/rooms', { body: {} });
-      const creds = { roomId: res.roomId, hostToken: res.hostToken, mode: 'home' };
+      const creds = { roomId: res.roomId, hostToken: res.hostToken, stagePin: res.stagePin || null, mode: 'home' };
       saveCreds(creds);
       startSession(creds, res.snapshot);
     } catch (err) {

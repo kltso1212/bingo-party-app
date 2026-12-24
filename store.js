@@ -39,6 +39,7 @@ const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS rooms (
   room_id TEXT PRIMARY KEY,
   host_token_hash TEXT NOT NULL,
+  stage_pin_hash TEXT,
   status TEXT NOT NULL CHECK (status IN ('lobby','playing','ended')),
   round_no INTEGER NOT NULL DEFAULT 1,
   settings_json TEXT NOT NULL,
@@ -116,17 +117,23 @@ class HomeSqliteStore {
     this.db.exec('PRAGMA synchronous = NORMAL;');
     this.db.exec('PRAGMA busy_timeout = 5000;');
     this.db.exec(SCHEMA_SQL);
+    // 舊版資料庫升級：補上舞台觀眾 PIN 雜湊欄位（既有房間可再由主持設定）
+    const roomCols = this.db.prepare('PRAGMA table_info(rooms)').all();
+    if (!roomCols.some((c) => c.name === 'stage_pin_hash')) {
+      this.db.exec('ALTER TABLE rooms ADD COLUMN stage_pin_hash TEXT');
+    }
     this._stmt = {
       getRoom: this.db.prepare('SELECT * FROM rooms WHERE room_id = ?'),
       getPlayers: this.db.prepare('SELECT * FROM players WHERE room_id = ? AND round_no = ? ORDER BY joined_at ASC'),
       getEvents: this.db.prepare('SELECT seq, round_no, type, payload_json, created_at FROM events WHERE room_id = ? ORDER BY seq ASC'),
       getRounds: this.db.prepare('SELECT * FROM rounds WHERE room_id = ? ORDER BY round_no ASC'),
       upsertRoom: this.db.prepare(`
-        INSERT INTO rooms (room_id, host_token_hash, status, round_no, settings_json, drawn_numbers_json, seq, expires_at,
+        INSERT INTO rooms (room_id, host_token_hash, stage_pin_hash, status, round_no, settings_json, drawn_numbers_json, seq, expires_at,
                            created_at, updated_at, round_started_at, ended_at, end_reason, recent_draw_ids_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(room_id) DO UPDATE SET
           host_token_hash = excluded.host_token_hash,
+          stage_pin_hash = excluded.stage_pin_hash,
           status = excluded.status,
           round_no = excluded.round_no,
           settings_json = excluded.settings_json,
@@ -233,6 +240,7 @@ class HomeSqliteStore {
       version: 0,
       roomId: row.room_id,
       hostTokenHash: row.host_token_hash,
+      stagePinHash: row.stage_pin_hash || null,
       status: row.status,
       roundNo: row.round_no,
       settings: safeJsonParse(row.settings_json, {}),
@@ -257,6 +265,7 @@ class HomeSqliteStore {
     s.upsertRoom.run(
       state.roomId,
       state.hostTokenHash,
+      state.stagePinHash || null,
       state.status,
       state.roundNo,
       JSON.stringify(state.settings),

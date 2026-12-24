@@ -459,6 +459,7 @@
       this.ws = null;
       this.attempts = 0;
       this.hostAuthedOnce = false;
+      this.stageAuthedOnce = false;
       this.retryTimer = null;
       this.joinedWithCreds = Boolean(config && config.playerId && config.playerSecret);
     }
@@ -522,6 +523,16 @@
           this._emit('onError', { code: 'SESSION_REPLACED', message: '你已在其他裝置重新連線', requestType: null });
           return;
         }
+        if (ev.code === 4004) {
+          this.closed = true;
+          this._setStatus('closed', 'auth_revoked');
+          this._emit('onError', {
+            code: 'BAD_STAGE_PIN',
+            message: '舞台 PIN 碼已更新，請重新輸入',
+            requestType: 'stage:auth',
+          });
+          return;
+        }
         if (ev.code === 4008) {
           this.closed = true;
           this._setStatus('closed', 'auth_timeout');
@@ -561,6 +572,13 @@
         this._rawSend('host:auth', payload);
         return;
       }
+      if (c.role === 'stage') {
+        const payload = { pin: c.stagePin };
+        if (this.stageAuthedOnce) payload.lastSeq = this.lastSeq;
+        this.stageAuthedOnce = true;
+        this._rawSend('stage:auth', payload);
+        return;
+      }
       // 玩家
       const payload = {};
       if (c.playerId && c.playerSecret) {
@@ -586,7 +604,11 @@
         this._emit('onCredentials', cred);
         delete msg.payload.credentials;
       }
-      if (msg.type === 'error' && msg.payload && msg.payload.requestType === 'host:auth') {
+      if (
+        msg.type === 'error' &&
+        msg.payload &&
+        (msg.payload.requestType === 'host:auth' || msg.payload.requestType === 'stage:auth')
+      ) {
         this.closed = true;
         if (this.ws) {
           try { this.ws.close(); } catch (_) { /* ignore */ }
@@ -727,6 +749,7 @@
     _canPoll() {
       const c = this.config;
       if (c.role === 'host') return Boolean(c.hostToken);
+      if (c.role === 'stage') return Boolean(c.stagePin);
       return Boolean(c.playerId && c.playerSecret);
     }
 
@@ -751,6 +774,7 @@
     _pollHeaders() {
       const c = this.config;
       if (c.role === 'host') return { 'X-Host-Token': c.hostToken || '' };
+      if (c.role === 'stage') return { 'X-Stage-Pin': c.stagePin || '' };
       return { 'X-Player-Id': c.playerId || '', 'X-Player-Secret': c.playerSecret || '' };
     }
 
@@ -771,16 +795,21 @@
         this._handlePollData(data);
       } catch (err) {
         if (
-          ['ROOM_NOT_FOUND', 'STALE_SESSION', 'BAD_CREDENTIALS', 'BAD_HOST_TOKEN', 'FORBIDDEN', 'NOT_AUTHENTICATED'].includes(err.code) ||
+          ['ROOM_NOT_FOUND', 'STALE_SESSION', 'BAD_CREDENTIALS', 'BAD_HOST_TOKEN', 'BAD_STAGE_PIN', 'FORBIDDEN', 'NOT_AUTHENTICATED'].includes(err.code) ||
           err.status === 401 ||
           err.status === 403
         ) {
           this.running = false;
           this._setStatus('closed', err.code);
+          const requestType = this.config.role === 'host'
+            ? 'host:poll'
+            : this.config.role === 'stage'
+              ? 'stage:poll'
+              : 'player:poll';
           this._emit('onError', {
             code: err.code,
             message: err.message,
-            requestType: this.config.role === 'host' ? 'host:poll' : 'player:poll',
+            requestType,
           });
           nextDelay = null;
         } else {

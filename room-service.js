@@ -168,6 +168,52 @@ function buildHostSnapshot(state, extra = {}) {
   };
 }
 
+/** 舞台唯讀快照：只包含投影所需的公開資訊，不含主持憑證或玩家卡片細節 */
+function buildStageSnapshot(state, extra = {}) {
+  const total = state.settings.numberRange;
+  const nowMs = Number.isFinite(extra.nowMs) ? extra.nowMs : Date.now();
+  const winners = logic.winnerSummaries(state);
+  const pendingEv = findPendingDrawEvent(state, nowMs);
+  return {
+    role: 'stage',
+    mode: extra.mode || 'home',
+    roomId: state.roomId,
+    status: state.status,
+    roundNo: state.roundNo,
+    seq: state.seq,
+    settings: state.settings,
+    settingsText: engine.describeSettings(state.settings),
+    playersCount: logic.listPlayers(state).length,
+    maxPlayers: state.settings.maxPlayers,
+    listenersCount: logic.listPlayers(state).filter((p) => {
+      const view = buildPlayerView(state, p);
+      return view.listen;
+    }).length,
+    eligibleCount: logic.listPlayers(state).filter((p) => {
+      const view = buildPlayerView(state, p);
+      return view.eligible && view.status !== 'bingo';
+    }).length,
+    winners,
+    winnersCount: winners.length,
+    maxWinners: state.settings.maxWinners,
+    drawnNumbers: [...state.drawn],
+    drawnCount: state.drawn.length,
+    remainingCount: Math.max(0, total - state.drawn.length),
+    totalNumbers: total,
+    startedAt: state.roundStartedAt || null,
+    endedAt: state.endedAt || null,
+    endReason: state.endReason || null,
+    createdAt: state.createdAt,
+    updatedAt: state.updatedAt,
+    expiresAt: state.expiresAt || null,
+    roundsPlayed: (state.rounds || []).length,
+    serverNow: new Date(nowMs).toISOString(),
+    // 最新一次抽號尚在揭曉時間內時附帶完整 payload，讓舞台端與主持端對齊同一個揭曉時間
+    pendingDraw: state.status === 'playing' && pendingEv ? buildNumberDrawnPayload(state, pendingEv, nowMs) : null,
+    feed: feedForState(state),
+  };
+}
+
 /** 玩家快照（含自己的卡片狀態；重置後 you 為 null） */
 function buildPlayerSnapshot(state, player, extra = {}) {
   const total = state.settings.numberRange;
@@ -326,6 +372,11 @@ class RoomService {
     return buildHostSnapshot(state, { mode: this.mode, nowMs: at });
   }
 
+  stageSnapshot(state, nowMs) {
+    const at = Number.isFinite(nowMs) ? nowMs : this.now().getTime();
+    return buildStageSnapshot(state, { mode: this.mode, nowMs: at });
+  }
+
   playerSnapshot(state, player) {
     return buildPlayerSnapshot(state, player, { mode: this.mode });
   }
@@ -362,12 +413,14 @@ class RoomService {
    * 建立房間（roomId 已存在時回傳 { created:false }）。
    * ttlSeconds 有值時寫入 expiresAt = now + ttl（雲端 24h）；家用版傳 null → 永不過期。
    */
-  async createRoom({ roomId, hostToken, settings, ttlSeconds = null }) {
+  async createRoom({ roomId, hostToken, stagePin = null, settings, ttlSeconds = null }) {
     const now = this.now();
     const expiresAt = ttlSeconds ? new Date(now.getTime() + ttlSeconds * 1000).toISOString() : null;
+    const pin = stagePin === null || stagePin === undefined ? null : logic.normalizeStagePin(stagePin);
     const state = logic.createRoomState({
       roomId,
       hostTokenHash: logic.sha256Hex(hostToken),
+      stagePinHash: pin ? logic.sha256Hex(pin) : null,
       settings,
       now: now.toISOString(),
       expiresAt,
@@ -377,16 +430,18 @@ class RoomService {
     return { created: true, state, hostSnapshot: this.hostSnapshot(state) };
   }
 
-  /** 確保單房（家用 HOME）存在；exists 時可更新 hostTokenHash（伺服器重啟後重新核發） */
-  async ensureFixedRoom({ roomId, hostToken, settings }) {
+  /** 確保單房（家用 HOME）存在；exists 時會重新核發 hostToken／舞台觀眾 PIN（伺服器重啟後更新） */
+  async ensureFixedRoom({ roomId, hostToken, stagePin = null, settings }) {
     const existing = await this.store.getRoom(roomId, this._nowIso());
     if (!existing) {
-      const created = await this.createRoom({ roomId, hostToken, settings, ttlSeconds: null });
+      const created = await this.createRoom({ roomId, hostToken, stagePin, settings, ttlSeconds: null });
       return { created: created.created, state: created.state };
     }
-    // 重新核發主持權限
+    const pin = stagePin === null || stagePin === undefined ? null : logic.normalizeStagePin(stagePin);
+    // 重新核發主持與舞台觀眾 PIN
     const { state } = await this._mutate(roomId, (s) => {
       s.hostTokenHash = logic.sha256Hex(hostToken);
+      if (pin) s.stagePinHash = logic.sha256Hex(pin);
       return { newEvents: [] };
     });
     return { created: false, state };
@@ -400,6 +455,12 @@ class RoomService {
     return state;
   }
 
+  async authenticateStage(roomId, stagePin) {
+    const state = await this._loadRoom(roomId);
+    logic.assertStage(state, stagePin);
+    return state;
+  }
+
   async authenticatePlayer(roomId, playerId, playerSecret) {
     const state = await this._loadRoom(roomId);
     const player = logic.authPlayer(state, playerId, playerSecret);
@@ -409,6 +470,22 @@ class RoomService {
   async getHostSnapshot(roomId, hostToken) {
     const state = await this.authenticateHost(roomId, hostToken);
     return this.hostSnapshot(state);
+  }
+
+  async getStageSnapshot(roomId, stagePin) {
+    const state = await this.authenticateStage(roomId, stagePin);
+    return this.stageSnapshot(state);
+  }
+
+  /** 主持設定／變更舞台觀眾 PIN（舊 PIN 立即失效，舊舞台連線應由傳輸層切斷） */
+  async setStagePin(roomId, hostToken, stagePin) {
+    const pin = logic.normalizeStagePin(stagePin);
+    const out = await this._mutate(roomId, (state) => {
+      logic.assertHost(state, hostToken);
+      state.stagePinHash = logic.sha256Hex(pin);
+      return { newEvents: [] };
+    });
+    return { stagePin: pin, state: out.state };
   }
 
   async getPlayerSnapshot(roomId, playerId, playerSecret) {
@@ -490,9 +567,9 @@ class RoomService {
   // ---- 輪詢 / 補齊 ----
 
   /**
-   * 輪詢：以 hostToken 或 playerId+playerSecret 驗證，回傳 lastSeq 之後的客戶端事件 + 最新快照。
+   * 輪詢：以 hostToken、舞台 PIN 或 playerId+playerSecret 驗證，回傳 lastSeq 之後的客戶端事件 + 最新快照。
    */
-  async poll(roomId, { lastSeq = 0, hostToken, playerId, playerSecret } = {}) {
+  async poll(roomId, { lastSeq = 0, hostToken, stagePin, playerId, playerSecret } = {}) {
     const state = await this._loadRoom(roomId);
     const since = Number.isFinite(Number(lastSeq)) ? Math.max(0, Math.trunc(Number(lastSeq))) : 0;
     const nowMs = this.now().getTime();
@@ -501,6 +578,16 @@ class RoomService {
       logic.assertHost(state, hostToken);
       const events = toClientEvents(state, state.events.filter((ev) => ev.seq > since), nowMs);
       return { role: 'host', seq: state.seq, events, snapshot: this.hostSnapshot(state, nowMs) };
+    }
+
+    if (stagePin) {
+      logic.assertStage(state, stagePin);
+      const events = toClientEvents(
+        state,
+        state.events.filter((ev) => ev.seq > since && ev.roundNo === state.roundNo),
+        nowMs
+      );
+      return { role: 'stage', seq: state.seq, events, snapshot: this.stageSnapshot(state, nowMs) };
     }
 
     const player = logic.authPlayer(state, playerId, playerSecret);
@@ -541,6 +628,7 @@ module.exports = {
   RoomService,
   buildPlayerView,
   buildHostSnapshot,
+  buildStageSnapshot,
   buildPlayerSnapshot,
   buildPublicInfo,
   buildEndedPayload,

@@ -9,7 +9,7 @@
  *
  * state 形狀：
  * {
- *   version, roomId, hostTokenHash, status: 'lobby'|'playing'|'ended', roundNo,
+ *   version, roomId, hostTokenHash, stagePinHash, status: 'lobby'|'playing'|'ended', roundNo,
  *   settings, drawn: number[], seq, expiresAt, createdAt, updatedAt,
  *   roundStartedAt, endedAt, endReason, recentDrawIds: string[],
  *   players: { [playerId]: Player }, events: Event[], rounds: ArchivedRound[]
@@ -56,8 +56,19 @@ function normalizeCtx(ctx = {}) {
   };
 }
 
+/** 舞台觀眾 PIN：固定 4 位數字，僅作為觀眾模式的簡易觀看門檻 */
+const STAGE_PIN_PATTERN = /^\d{4}$/;
+
+function normalizeStagePin(raw) {
+  const pin = typeof raw === 'string' ? raw.trim() : (typeof raw === 'number' ? String(raw) : '');
+  if (!STAGE_PIN_PATTERN.test(pin)) {
+    throw new GameError('VALIDATION', '舞台觀眾 PIN 碼必須是 4 位數字', 400);
+  }
+  return pin;
+}
+
 /** 建立全新房間狀態（尚未寫入任何儲存） */
-function createRoomState({ roomId, hostTokenHash, settings, now, expiresAt = null }) {
+function createRoomState({ roomId, hostTokenHash, stagePinHash = null, settings, now, expiresAt = null }) {
   const canonical = engine.normalizeSettings(settings || {});
   if (!canonical.ok) {
     throw new GameError('VALIDATION', canonical.errors.join('；'), 400);
@@ -67,6 +78,7 @@ function createRoomState({ roomId, hostTokenHash, settings, now, expiresAt = nul
     version: 0,
     roomId,
     hostTokenHash,
+    stagePinHash,
     status: 'lobby',
     roundNo: 1,
     settings: canonical.settings,
@@ -141,6 +153,17 @@ function assertHost(state, hostToken) {
   const hash = sha256Hex(hostToken || '');
   if (!hostToken || !safeEqualHex(hash, state.hostTokenHash || '')) {
     throw new GameError('BAD_HOST_TOKEN', '主持權限驗證失敗，請重新整理頁面', 401);
+  }
+}
+
+/** 舞台觀眾模式：輸入正確 4 位 PIN 才能讀取舞台快照／事件，仍不可執行任何主持或玩家操作 */
+function assertStage(state, stagePin) {
+  const pin = typeof stagePin === 'string' ? stagePin.trim() : '';
+  if (!STAGE_PIN_PATTERN.test(pin) || !state.stagePinHash) {
+    throw new GameError('BAD_STAGE_PIN', '舞台 PIN 碼錯誤或尚未設定', 401);
+  }
+  if (!safeEqualHex(sha256Hex(pin), state.stagePinHash)) {
+    throw new GameError('BAD_STAGE_PIN', '舞台 PIN 碼錯誤或尚未設定', 401);
   }
 }
 
@@ -610,6 +633,8 @@ module.exports = {
   randomId,
   randomSecret,
   safeEqualHex,
+  STAGE_PIN_PATTERN,
+  normalizeStagePin,
   createRoomState,
   emitEvent,
   listPlayers,
@@ -618,6 +643,7 @@ module.exports = {
   winnerSummaries,
   totalNumbers,
   assertHost,
+  assertStage,
   authPlayer,
   joinOp,
   updateSettingsOp,

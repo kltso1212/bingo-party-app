@@ -510,6 +510,62 @@ test('抽號揭曉時間：事件與主持快照共用 revealAt／serverNow／pe
   store.close();
 });
 
+test('舞台觀眾模式：4 位 PIN 唯讀快照／輪詢事件對齊，不可執行主持操作；變更 PIN 後舊 PIN 失效', async () => {
+  const { service, store } = makeService();
+  const STAGE_PIN = '2468';
+  await service.createRoom({
+    roomId: 'HOME',
+    hostToken: HOST,
+    stagePin: STAGE_PIN,
+    settings: engine.DEFAULT_SETTINGS,
+    ttlSeconds: null,
+  });
+  await joinOk(service, '甲');
+  await service.startGame('HOME', HOST);
+  const draw = await service.draw('HOME', HOST, 'stage-draw-1');
+
+  const snap = await service.getStageSnapshot('HOME', STAGE_PIN);
+  assert.equal(snap.role, 'stage');
+  assert.equal(snap.roomId, 'HOME');
+  assert.equal(snap.status, 'playing');
+  assert.equal(snap.playersCount, 1);
+  assert.equal(snap.drawnNumbers.length, 1);
+  assert.ok(snap.pendingDraw, '舞台快照包含抽號中的 pendingDraw');
+  assert.equal(snap.pendingDraw.number, draw.res.number);
+  assert.equal(snap.pendingDraw.revealAt, draw.hostSnapshot.pendingDraw.revealAt, '舞台與主持共用同一個揭曉截止時間');
+  assert.equal('players' in snap, false, '舞台快照不包含玩家名單或手牌細節');
+  assert.equal('playersText' in snap, false);
+  assert.equal('hostTokenHash' in snap, false);
+  assert.equal('stagePinHash' in snap, false, '舞台快照不回傳 PIN 雜湊');
+  assert.equal(JSON.stringify(snap).includes(STAGE_PIN), false, '快照不回傳舞台 PIN');
+
+  const polled = await service.poll('HOME', { lastSeq: 0, stagePin: STAGE_PIN });
+  assert.equal(polled.role, 'stage');
+  assert.equal(polled.snapshot.role, 'stage');
+  assert.ok(polled.events.some((e) => e.type === 'number:drawn'));
+  assert.equal(polled.snapshot.pendingDraw.revealAt, draw.hostSnapshot.pendingDraw.revealAt);
+
+  await assert.rejects(() => service.getStageSnapshot('HOME', '0000'), (e) => e.code === 'BAD_STAGE_PIN');
+  await assert.rejects(() => service.getStageSnapshot('HOME', '12'), (e) => e.code === 'BAD_STAGE_PIN');
+  await assert.rejects(() => service.getStageSnapshot('HOME', HOST), (e) => e.code === 'BAD_STAGE_PIN');
+  await assert.rejects(() => service.getStageSnapshot('HOME', ''), (e) => e.code === 'BAD_STAGE_PIN');
+  await assert.rejects(() => service.poll('HOME', { stagePin: '0000' }), (e) => e.code === 'BAD_STAGE_PIN');
+  await assert.rejects(() => service.startGame('HOME', STAGE_PIN), (e) => e.code === 'BAD_HOST_TOKEN');
+  await assert.rejects(() => service.setStagePin('HOME', STAGE_PIN, '1357'), (e) => e.code === 'BAD_HOST_TOKEN');
+  await assert.rejects(() => service.setStagePin('HOME', HOST, '12a4'), (e) => e.code === 'VALIDATION');
+  await assert.rejects(
+    () => service.createRoom({ roomId: 'BADPIN', hostToken: HOST, stagePin: '123', settings: engine.DEFAULT_SETTINGS, ttlSeconds: null }),
+    (e) => e.code === 'VALIDATION'
+  );
+
+  const rotated = await service.setStagePin('HOME', HOST, '1357');
+  assert.equal(rotated.stagePin, '1357');
+  await assert.rejects(() => service.authenticateStage('HOME', STAGE_PIN), (e) => e.code === 'BAD_STAGE_PIN');
+  const snap2 = await service.getStageSnapshot('HOME', '1357');
+  assert.equal(snap2.role, 'stage');
+  store.close();
+});
+
 test('全滿模式（5×5）：24 個數字全部標記才可 BINGO，聽牌時只差 1 格', async () => {
   const { service, store } = makeService();
   await newRoom(service, { ...engine.DEFAULT_SETTINGS, gridSize: 5, numberRange: 25, winCondition: 'full_house', targetLines: null, maxWinners: 5 });

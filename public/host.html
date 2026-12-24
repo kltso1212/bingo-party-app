@@ -58,6 +58,11 @@
         </div>
         <div class="notice-box">雲端房間與遊戲紀錄將於建立後 24 小時自動刪除，如需留存請自行匯出 Excel。</div>
         <div id="create-settings"></div>
+        <div class="field">
+          <span class="field-label">舞台觀眾 PIN（4 位數字）</span>
+          <input id="create-stage-pin" class="input" style="max-width: 180px; letter-spacing: 0.24em; font-weight: 800; text-align: center;" type="text" inputmode="numeric" maxlength="4" pattern="\d{4}" placeholder="例如 2468" />
+          <span class="field-hint">親友在 /stage 輸入房號與此 PIN 即可觀看唯讀投影畫面；開房後仍可在主持畫面更改。</span>
+        </div>
         <div id="create-warnings" class="hidden"></div>
         <div>
           <div class="section-title">人數與設定建議</div>
@@ -94,6 +99,11 @@
                   <span class="join-url" id="lobby-url">—</span>
                   <button class="btn btn-secondary btn-sm" id="btn-copy-lobby-link" type="button">複製連結</button>
                   <button class="btn btn-secondary btn-sm" id="btn-copy-lobby-code" type="button">複製房號</button>
+                </div>
+                <div class="join-url-row" style="margin-top: 8px;">
+                  <span class="join-url">舞台投影 PIN（開啟 /stage 輸入房號＋PIN 觀看）：<strong class="stage-pin-display">----</strong></span>
+                  <input class="input stage-pin-edit" type="text" inputmode="numeric" maxlength="4" placeholder="新 4 位 PIN" aria-label="新的舞台觀眾 PIN" />
+                  <button class="btn btn-secondary btn-sm btn-save-stage-pin" type="button">更新 PIN</button>
                 </div>
                 <p class="muted small" style="margin-top: 12px; line-height: 1.7;">
                   請賓客用手機掃描右側 QR Code，或開啟連結後輸入暱稱加入。<br />
@@ -189,6 +199,11 @@
                 <div class="join-url-row" style="margin-top: 6px;">
                   <span class="join-url" id="playing-url">—</span>
                   <button class="btn btn-secondary btn-sm" id="btn-copy-playing-link" type="button">複製連結</button>
+                </div>
+                <div class="join-url-row" style="margin-top: 8px;">
+                  <span class="join-url">舞台投影 PIN（開啟 /stage 輸入房號＋PIN 觀看）：<strong class="stage-pin-display">----</strong></span>
+                  <input class="input stage-pin-edit" type="text" inputmode="numeric" maxlength="4" placeholder="新 4 位 PIN" aria-label="新的舞台觀眾 PIN" />
+                  <button class="btn btn-secondary btn-sm btn-save-stage-pin" type="button">更新 PIN</button>
                 </div>
               </div>
             </div>

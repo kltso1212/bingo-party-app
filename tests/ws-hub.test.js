@@ -31,7 +31,15 @@ async function startServer(t, seed, extraOptions = {}) {
     clients.push(c);
     return c;
   };
-  return { app, port, wsUrl: `ws://127.0.0.1:${port}/ws`, base: `http://127.0.0.1:${port}`, hostToken: app.getFixedRoom().hostToken, connect };
+  return {
+    app,
+    port,
+    wsUrl: `ws://127.0.0.1:${port}/ws`,
+    base: `http://127.0.0.1:${port}`,
+    hostToken: app.getFixedRoom().hostToken,
+    stagePin: app.getFixedRoom().stagePin,
+    connect,
+  };
 }
 
 function connectWs(url) {
@@ -318,6 +326,97 @@ test('WebSocket：兩個主持端收到同一抽號事件與 pendingDraw，可�
   assert.equal(snapB.payload.pendingDraw.revealAt, evA.payload.revealAt);
 });
 
+test('WebSocket：舞台觀眾 stage:auth（4 位 PIN）收到主持抽號事件與快照，且不可執行主持操作；PIN 變更後切斷舞台', async (t) => {
+  const { app, base, wsUrl, hostToken, stagePin, connect } = await startServer(t, 808);
+  const wrongPin = stagePin === '0000' ? '1111' : '0000';
+
+  const stage = connect(wsUrl);
+  await stage.opened;
+  stage.send('stage:auth', 'HOME', { pin: wrongPin });
+  const badStage = await stage.waitFor((m) => m.type === 'error');
+  assert.equal(badStage.payload.code, 'BAD_STAGE_PIN');
+  assert.equal(badStage.payload.requestType, 'stage:auth');
+
+  stage.clear();
+  stage.send('stage:auth', 'HOME', { pin: stagePin });
+  const stageSnap = await stage.waitFor((m) => m.type === 'room:snapshot');
+  assert.equal(stageSnap.payload.role, 'stage');
+  assert.equal(stageSnap.payload.roomId, 'HOME');
+  assert.equal('players' in stageSnap.payload, false, '舞台快照不含玩家名單／手牌');
+  assert.equal('hostTokenHash' in stageSnap.payload, false);
+  assert.equal('stagePinHash' in stageSnap.payload, false);
+  assert.equal(JSON.stringify(stageSnap.payload).includes(stagePin), false, '舞台快照不回傳 PIN');
+
+  // 舞台角色不可操作主持指令
+  stage.send('game:draw', 'HOME', { drawId: 'stage-forbidden' });
+  const forbidden = await stage.waitFor((m) => m.type === 'error');
+  assert.equal(forbidden.payload.code, 'FORBIDDEN');
+  assert.equal(forbidden.payload.requestType, 'game:draw');
+
+  const host = connect(wsUrl);
+  await host.opened;
+  host.send('host:auth', 'HOME', { hostToken });
+  await host.waitFor((m) => m.type === 'room:snapshot');
+
+  await app.service.join('HOME', { nickname: '甲' });
+  host.send('game:start', 'HOME', {});
+  await stage.waitFor((m) => m.type === 'room:snapshot' && m.payload.status === 'playing');
+
+  stage.clear();
+  host.clear();
+  host.send('game:draw', 'HOME', { drawId: 'stage-draw-1' });
+  const hostEv = await host.waitFor((m) => m.type === 'number:drawn');
+  const stageEv = await stage.waitFor((m) => m.type === 'number:drawn');
+  assert.equal(stageEv.payload.number, hostEv.payload.number);
+  assert.equal(stageEv.payload.drawIndex, hostEv.payload.drawIndex);
+  assert.equal(stageEv.payload.revealAt, hostEv.payload.revealAt, '主持與舞台共用同一個揭曉截止時間');
+
+  const stageDrawSnap = await stage.waitFor((m) => m.type === 'room:snapshot' && m.payload.drawnCount === 1);
+  assert.equal(stageDrawSnap.payload.role, 'stage');
+  assert.ok(stageDrawSnap.payload.pendingDraw);
+  assert.equal(stageDrawSnap.payload.pendingDraw.number, hostEv.payload.number);
+  assert.equal(stageDrawSnap.payload.pendingDraw.revealAt, hostEv.payload.revealAt);
+
+  // 舞台以 lastSeq 重新認證可補齊事件
+  const stage2 = connect(wsUrl);
+  await stage2.opened;
+  stage2.send('stage:auth', 'HOME', { pin: stagePin, lastSeq: hostEv.seq - 1 });
+  await stage2.waitFor((m) => m.type === 'room:snapshot');
+  const missed = await stage2.waitFor((m) => m.type === 'number:drawn');
+  assert.equal(missed.payload.number, hostEv.payload.number);
+
+  // 主持透過 REST 變更舞台 PIN：已連線舞台收到 4004 關閉，舊 PIN 失效、新 PIN 可重新觀看
+  const newPin = stagePin === '1357' ? '2468' : '1357';
+  const closed = new Promise((resolve) => stage.ws.once('close', (code) => resolve(code)));
+  const badRotate = await fetch(`${base}/api/rooms/HOME/stage-pin`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Stage-Pin': stagePin },
+    body: JSON.stringify({ pin: newPin }),
+  });
+  assert.equal(badRotate.status, 401);
+  const rotate = await fetch(`${base}/api/rooms/HOME/stage-pin`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Host-Token': hostToken },
+    body: JSON.stringify({ pin: newPin }),
+  });
+  assert.equal(rotate.status, 200);
+  assert.equal((await rotate.json()).stagePin, newPin);
+  const closeCode = await Promise.race([closed, new Promise((r) => setTimeout(() => r(-1), 2000))]);
+  assert.equal(closeCode, 4004, 'PIN 變更後既有舞台連線應被切斷');
+  assert.equal(app.getFixedRoom().stagePin, newPin, '家用版固定房間的 PIN 同步更新');
+
+  const oldFetch = await fetch(`${base}/api/rooms/HOME/stage`, { headers: { 'X-Stage-Pin': stagePin } });
+  assert.equal(oldFetch.status, 401);
+  const newFetch = await fetch(`${base}/api/rooms/HOME/stage`, { headers: { 'X-Stage-Pin': newPin } });
+  assert.equal(newFetch.status, 200);
+
+  const stage3 = connect(wsUrl);
+  await stage3.opened;
+  stage3.send('stage:auth', 'HOME', { pin: newPin });
+  const snap3 = await stage3.waitFor((m) => m.type === 'room:snapshot');
+  assert.equal(snap3.payload.role, 'stage');
+});
+
 test('家用伺服器 HTTP：/api/config、/api/rooms 回 HOME 與 hostToken、QR 端點、匯出', async (t) => {
   const { app, base, hostToken } = await startServer(t, 1);
 
@@ -328,7 +427,26 @@ test('家用伺服器 HTTP：/api/config、/api/rooms 回 HOME 與 hostToken、Q
   const created = await (await fetch(`${base}/api/rooms`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
   assert.equal(created.roomId, 'HOME');
   assert.equal(created.hostToken, hostToken);
+  assert.match(created.stagePin, /^\d{4}$/, '家用版回傳 4 位舞台觀眾 PIN');
   assert.equal(created.expiresAt, null);
+  const stageSnap = await (await fetch(`${base}/api/rooms/HOME/stage`, { headers: { 'X-Stage-Pin': created.stagePin } })).json();
+  assert.equal(stageSnap.snapshot.role, 'stage');
+  assert.match(stageSnap.joinUrl, /\/play\?room=HOME$/, '舞台登入回應附帶加入連結');
+  const wrongStage = await fetch(`${base}/api/rooms/HOME/stage`, { headers: { 'X-Stage-Pin': created.stagePin === '0000' ? '1111' : '0000' } });
+  assert.equal(wrongStage.status, 401);
+  assert.equal((await wrongStage.json()).code, 'BAD_STAGE_PIN');
+  // 舞台端可用 PIN 取得加入 QR Code（供舞台大廳顯示掃碼加入）
+  const stageQr = await fetch(`${base}/api/rooms/HOME/qr`, { headers: { 'X-Stage-Pin': created.stagePin } });
+  assert.equal(stageQr.status, 200);
+  const stageQrBody = await stageQr.json();
+  assert.ok(stageQrBody.dataUrl.startsWith('data:image/png;base64,'));
+  assert.match(stageQrBody.joinUrl, /\/play\?room=HOME$/);
+
+  // 靜態舞台頁
+  const stagePage = await fetch(`${base}/stage?room=HOME`);
+  assert.equal(stagePage.status, 200);
+  assert.match(stagePage.headers.get('content-type') || '', /text\/html/);
+  assert.match(await stagePage.text(), /舞台投影/);
 
   const qrNoAuth = await fetch(`${base}/api/rooms/HOME/qr`);
   assert.equal(qrNoAuth.status, 401);
@@ -350,8 +468,14 @@ test('家用伺服器 HTTP：/api/config、/api/rooms 回 HOME 與 hostToken、Q
 });
 
 test('家用伺服器 HTTP：LAN_ORIGIN 覆寫 localhost 開啟時的 QR Code 區網網址（容器化用）', async (t) => {
-  const { base, hostToken } = await startServer(t, 3, { env: { LAN_ORIGIN: 'http://192.168.50.10:3000/' } });
+  const { base, hostToken, stagePin } = await startServer(t, 3, { env: { LAN_ORIGIN: 'http://192.168.50.10:3000/' } });
   const qr = await (await fetch(`${base}/api/rooms/HOME/qr`, { headers: { 'X-Host-Token': hostToken } })).json();
   assert.equal(qr.ok, true);
   assert.equal(qr.joinUrl, 'http://192.168.50.10:3000/play?room=HOME');
+  // 舞台登入回應的加入連結也套用 LAN_ORIGIN（不依賴 QR 端點）
+  const stageLogin = await (await fetch(`${base}/api/rooms/HOME/stage`, { headers: { 'X-Stage-Pin': stagePin } })).json();
+  assert.equal(stageLogin.joinUrl, 'http://192.168.50.10:3000/play?room=HOME');
+  // 舞台以 PIN 取得的 QR Code 同樣指向區網網址
+  const stageQr = await (await fetch(`${base}/api/rooms/HOME/qr`, { headers: { 'X-Stage-Pin': stagePin } })).json();
+  assert.equal(stageQr.joinUrl, 'http://192.168.50.10:3000/play?room=HOME');
 });

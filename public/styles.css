@@ -658,7 +658,7 @@ select {
 
 .entry-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
   gap: 20px;
 }
 
@@ -813,6 +813,20 @@ select {
   padding: 6px 12px;
   border-radius: 999px;
   word-break: break-all;
+}
+
+.stage-pin-display {
+  color: var(--gold-300);
+  letter-spacing: 0.16em;
+  font-variant-numeric: tabular-nums;
+}
+
+.stage-pin-edit {
+  width: 120px;
+  padding: 6px 10px;
+  text-align: center;
+  letter-spacing: 0.2em;
+  font-weight: 700;
 }
 
 .qr-card {
@@ -1898,6 +1912,147 @@ select {
   flex-direction: column;
   gap: 18px;
   min-width: 0;
+}
+
+/* Stage（唯讀投影舞台） */
+.stage-page .container {
+  max-width: 1600px;
+}
+
+.stage-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 20px;
+  align-items: start;
+}
+
+.stage-main {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+.stage-side {
+  position: sticky;
+  top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.stage-page .draw-box {
+  min-height: 340px;
+}
+
+.stage-login {
+  max-width: 520px;
+  margin: 48px auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.stage-login-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.stage-login-badge {
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-gold);
+  color: var(--gold-300);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.stage-login-title {
+  font-size: clamp(24px, 4vw, 32px);
+  font-weight: 800;
+}
+
+.stage-login-sub {
+  line-height: 1.7;
+}
+
+.stage-login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.stage-login-input {
+  font-size: 18px;
+  letter-spacing: 0.08em;
+}
+
+.stage-login-pin {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: 0.5em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.stage-lobby {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+  padding-top: 44px;
+  padding-bottom: 44px;
+}
+
+.stage-code {
+  font-size: clamp(56px, 10vw, 132px);
+  line-height: 1;
+  letter-spacing: 0.12em;
+  color: var(--gold-300);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.stage-lobby-url {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.stage-lobby-qr {
+  width: 220px;
+  height: 220px;
+  margin: 6px 0;
+}
+
+.stage-lobby-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.stage-wait {
+  font-size: clamp(18px, 2.4vw, 28px);
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+@media (max-width: 1020px) {
+  .stage-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .stage-side {
+    position: static;
+  }
 }
 
 .modal p {

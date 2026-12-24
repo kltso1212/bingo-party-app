@@ -5,9 +5,9 @@
  *
  *  - 路徑：/ws（HTTP Upgrade）
  *  - 心跳：每 25 秒 ping 一次，未回應 pong 即 terminate
- *  - 認證：連線後 10 秒內必須送出 host:auth 或 player:join
+ *  - 認證：連線後 10 秒內必須送出 host:auth、stage:auth（4 位觀眾 PIN）或 player:join
  *  - 訊息格式：{ type, roomId, seq, payload }
- *  - 斷線重連：host:auth / player:join 可帶 lastSeq，伺服器於快照後補送遺漏事件
+ *  - 斷線重連：host:auth / stage:auth / player:join 可帶 lastSeq，伺服器於快照後補送遺漏事件
  *
  * 權威性：所有操作皆透過 RoomService → store.transact → room-logic 執行，
  *         這裡只負責連線管理與依結果廣播。
@@ -37,7 +37,7 @@ class WsHub {
     this.heartbeatMs = heartbeatMs;
     this.logger = logger;
     this.wss = null;
-    this.rooms = new Map(); // roomId -> { hosts: Set<ws>, players: Map<playerId, ws> }
+    this.rooms = new Map(); // roomId -> { hosts: Set<ws>, stages: Set<ws>, players: Map<playerId, ws> }
     this.heartbeatTimer = null;
     this._onUpgrade = this._handleUpgrade.bind(this);
   }
@@ -138,7 +138,7 @@ class WsHub {
   _roomEntry(roomId) {
     let entry = this.rooms.get(roomId);
     if (!entry) {
-      entry = { hosts: new Set(), players: new Map() };
+      entry = { hosts: new Set(), stages: new Set(), players: new Map() };
       this.rooms.set(roomId, entry);
     }
     return entry;
@@ -149,6 +149,14 @@ class WsHub {
     const entry = this._roomEntry(roomId);
     entry.hosts.add(ws);
     ws.ctx = { roomId, role: 'host', playerId: null, hostToken, playerSecret: null };
+    clearTimeout(ws.authTimer);
+  }
+
+  _registerStage(ws, roomId) {
+    this._unregister(ws);
+    const entry = this._roomEntry(roomId);
+    entry.stages.add(ws);
+    ws.ctx = { roomId, role: 'stage', playerId: null, hostToken: null, playerSecret: null };
     clearTimeout(ws.authTimer);
   }
 
@@ -175,8 +183,9 @@ class WsHub {
     const entry = this.rooms.get(ctx.roomId);
     if (entry) {
       if (ctx.role === 'host') entry.hosts.delete(ws);
+      if (ctx.role === 'stage') entry.stages.delete(ws);
       if (ctx.role === 'player' && entry.players.get(ctx.playerId) === ws) entry.players.delete(ctx.playerId);
-      if (entry.hosts.size === 0 && entry.players.size === 0) this.rooms.delete(ctx.roomId);
+      if (entry.hosts.size === 0 && entry.stages.size === 0 && entry.players.size === 0) this.rooms.delete(ctx.roomId);
     }
     ws.ctx = { roomId: null, role: null, playerId: null, hostToken: null, playerSecret: null };
   }
@@ -216,6 +225,7 @@ class WsHub {
     const entry = this.rooms.get(roomId);
     if (!entry) return;
     for (const ws of entry.hosts) this._send(ws, type, roomId, seq, payload);
+    for (const ws of entry.stages) this._send(ws, type, roomId, seq, payload);
     for (const ws of entry.players.values()) this._send(ws, type, roomId, seq, payload);
   }
 
@@ -224,6 +234,13 @@ class WsHub {
     if (!entry) return;
     const snapshot = this.service.hostSnapshot(state);
     for (const ws of entry.hosts) this._send(ws, 'room:snapshot', state.roomId, state.seq, snapshot);
+  }
+
+  _sendStageSnapshots(state) {
+    const entry = this.rooms.get(state.roomId);
+    if (!entry || entry.stages.size === 0) return;
+    const snapshot = this.service.stageSnapshot(state);
+    for (const ws of entry.stages) this._send(ws, 'room:snapshot', state.roomId, state.seq, snapshot);
   }
 
   _playerStatePayload(state, player) {
@@ -276,7 +293,7 @@ class WsHub {
       ws.ctx = { roomId: null, role: null, playerId: null, hostToken: null, playerSecret: null };
     }
     entry.players.clear();
-    if (entry.hosts.size === 0 && entry.players.size === 0) this.rooms.delete(roomId);
+    if (entry.hosts.size === 0 && entry.stages.size === 0 && entry.players.size === 0) this.rooms.delete(roomId);
   }
 
   // -------------------------------------------------------------------------
@@ -294,6 +311,8 @@ class WsHub {
     switch (type) {
       case 'host:auth':
         return this._onHostAuth(ws, msgRoomId, payload);
+      case 'stage:auth':
+        return this._onStageAuth(ws, msgRoomId, payload);
       case 'player:join':
         return this._onPlayerJoin(ws, msgRoomId, payload);
       case 'settings:update':
@@ -332,6 +351,33 @@ class WsHub {
     }
   }
 
+  async _onStageAuth(ws, roomId, payload) {
+    const stagePin = typeof payload.pin === 'string' ? payload.pin : '';
+    const state = await this.service.authenticateStage(roomId, stagePin);
+    this._registerStage(ws, roomId);
+    this._send(ws, 'room:snapshot', roomId, state.seq, this.service.stageSnapshot(state));
+
+    // 補齊 lastSeq 之後的遺漏事件（僅當前局；首次連線不補，避免重播舊動畫）
+    const hasLastSeq = payload.lastSeq !== undefined && payload.lastSeq !== null && payload.lastSeq !== '';
+    const lastSeq = hasLastSeq ? Number(payload.lastSeq) : NaN;
+    if (Number.isFinite(lastSeq) && lastSeq >= 0 && lastSeq < state.seq) {
+      const missed = state.events.filter((ev) => ev.seq > lastSeq && ev.roundNo === state.roundNo);
+      for (const ce of toClientEvents(state, missed, this.service.now().getTime())) {
+        this._send(ws, ce.type, roomId, ce.seq, ce.payload);
+      }
+    }
+  }
+
+  /** 切斷房間內所有舞台連線（PIN 變更後舊觀眾需重新輸入 PIN） */
+  detachStages(roomId) {
+    const entry = this.rooms.get(roomId);
+    if (!entry) return;
+    for (const ws of Array.from(entry.stages)) {
+      try { ws.close(4004, 'stage pin changed'); } catch (_) { /* ignore */ }
+      this._unregister(ws);
+    }
+  }
+
   async _onPlayerJoin(ws, roomId, payload) {
     const isRejoin = Boolean(payload.playerId && payload.playerSecret);
     const params = isRejoin
@@ -360,9 +406,10 @@ class WsHub {
       return;
     }
 
-    // 新玩家加入：推播 feed + 更新主持畫面大廳名單
+    // 新玩家加入：推播 feed + 更新主持／舞台畫面大廳名單
     this._broadcastEvents(out.state, out.newEvents);
     this._sendHostSnapshots(out.state);
+    this._sendStageSnapshots(out.state);
   }
 
   async _onSettingsUpdate(ws, roomId, payload) {
@@ -371,6 +418,7 @@ class WsHub {
     this._broadcastEvents(out.state, out.newEvents);
     this._sendPlayerSnapshots(out.state); // 盤面變更時已重新發卡
     this._sendHostSnapshots(out.state);
+    this._sendStageSnapshots(out.state);
   }
 
   async _onSimpleHost(ws, roomId, action) {
@@ -385,13 +433,16 @@ class WsHub {
     if (action === 'start') {
       this._sendPlayerSnapshots(out.state);
       this._sendHostSnapshots(out.state);
+      this._sendStageSnapshots(out.state);
     } else if (action === 'end') {
       this._sendPlayerSnapshots(out.state);
       this._sendHostSnapshots(out.state);
+      this._sendStageSnapshots(out.state);
     } else {
       // reset：先讓玩家收到 needsRejoin 快照，再解除玩家註冊（socket 保持連線可重新加入）
       this._sendPlayerSnapshots(out.state);
       this._sendHostSnapshots(out.state);
+      this._sendStageSnapshots(out.state);
       this._detachPlayers(roomId);
     }
   }
@@ -405,6 +456,7 @@ class WsHub {
     }
     this._broadcastEvents(out.state, out.newEvents);
     this._sendHostSnapshots(out.state);
+    this._sendStageSnapshots(out.state);
     if (out.res.ended) this._sendPlayerSnapshots(out.state);
   }
 
@@ -429,7 +481,11 @@ class WsHub {
       });
     }
     this._broadcastEvents(out.state, out.newEvents); // listen / eligible feed
-    if (!out.res.duplicate) this._sendHostSnapshots(out.state); // 更新聽牌／可 BINGO 計數
+    if (!out.res.duplicate) {
+      // 更新聽牌／可 BINGO 計數
+      this._sendHostSnapshots(out.state);
+      this._sendStageSnapshots(out.state);
+    }
   }
 
   async _onClaim(ws, roomId, payload) {
@@ -445,6 +501,7 @@ class WsHub {
 
     this._broadcastEvents(out.state, out.newEvents); // bingo feed、可能緊接 end + game:ended
     this._sendHostSnapshots(out.state);
+    this._sendStageSnapshots(out.state);
     this._sendPlayerStates(out.state); // 所有玩家更新自己的狀態／中獎名額
   }
 }

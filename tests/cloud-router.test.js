@@ -43,8 +43,8 @@ async function api(env, { method = 'GET', path, query = {}, headers = {}, body, 
   });
 }
 
-async function createRoom(env, settings, ip = '10.0.0.1') {
-  const res = await api(env, { method: 'POST', path: '/api/rooms', body: { settings }, ip });
+async function createRoom(env, settings, ip = '10.0.0.1', stagePin = '2468') {
+  const res = await api(env, { method: 'POST', path: '/api/rooms', body: { settings, stagePin }, ip });
   assert.equal(res.status, 201, JSON.stringify(res.body));
   return res.body;
 }
@@ -197,6 +197,7 @@ test('REST API：config / meta / 建房 201 與 24h 有效期 / 單 IP 建房速
   const body = await createRoom(env, { gridSize: 5, numberRange: 50, winCondition: 'lines', targetLines: 2, maxPlayers: 20, maxWinners: 3 });
   assert.match(body.roomId, /^[A-HJ-NP-Z2-9]{6}$/);
   assert.ok(body.hostToken && body.hostToken.length >= 32);
+  assert.equal(body.stagePin, '2468');
   assert.equal(body.snapshot.settings.gridSize, 5);
   assert.equal(body.snapshot.expiresAt, body.expiresAt);
   const diff = new Date(body.expiresAt).getTime() - Date.now();
@@ -207,6 +208,17 @@ test('REST API：config / meta / 建房 201 與 24h 有效期 / 單 IP 建房速
   assert.equal(bad.status, 400);
   assert.equal(bad.body.code, 'VALIDATION');
 
+  // 開房必須提供 4 位數字舞台觀眾 PIN
+  const missingPin = await api(env, { method: 'POST', path: '/api/rooms', body: { settings: engine.DEFAULT_SETTINGS }, ip: '10.0.0.7' });
+  assert.equal(missingPin.status, 400);
+  assert.equal(missingPin.body.code, 'VALIDATION');
+  const badPin = await api(env, { method: 'POST', path: '/api/rooms', body: { settings: engine.DEFAULT_SETTINGS, stagePin: '12ab' }, ip: '10.0.0.7' });
+  assert.equal(badPin.status, 400);
+  assert.equal(badPin.body.code, 'VALIDATION');
+  const shortPin = await api(env, { method: 'POST', path: '/api/rooms', body: { settings: engine.DEFAULT_SETTINGS, stagePin: '123' }, ip: '10.0.0.7' });
+  assert.equal(shortPin.status, 400);
+  assert.equal(shortPin.body.code, 'VALIDATION');
+
   // 單 IP 建房限制：10 分鐘 10 次
   for (let i = 0; i < 10; i++) {
     await createRoom(env, undefined, '10.0.0.50');
@@ -215,9 +227,10 @@ test('REST API：config / meta / 建房 201 與 24h 有效期 / 單 IP 建房速
   assert.equal(limited.status, 429);
   assert.equal(limited.body.code, 'RATE_LIMITED');
   assert.ok(Number(limited.headers['Retry-After']) >= 1);
-  // 其他 IP 不受影響
-  const other = await api(env, { method: 'POST', path: '/api/rooms', body: {}, ip: '10.0.0.51' });
+  // 其他 IP 不受影響（仍需帶舞台 PIN）
+  const other = await api(env, { method: 'POST', path: '/api/rooms', body: { stagePin: '1357' }, ip: '10.0.0.51' });
   assert.equal(other.status, 201);
+  assert.equal(other.body.stagePin, '1357');
 });
 
 test('REST API：完整遊玩流程（建房 → 加入 → 設定 → 開始 → 抽號 → 標記 → BINGO → 輪詢 → 匯出）', async () => {
@@ -428,6 +441,95 @@ test('REST API：完整遊玩流程（建房 → 加入 → 設定 → 開始 �
   assert.equal(exp2.status, 200);
 });
 
+test('REST API：舞台觀眾模式（X-Stage-Pin 讀取快照／輪詢、不可操作遊戲、主持可變更 PIN 並限制猜測）', async () => {
+  const env = makeCloud();
+  const room = await createRoom(env, { gridSize: 3, numberRange: 75, winCondition: 'lines', targetLines: 1, maxPlayers: 10, maxWinners: 5 });
+  const roomId = room.roomId;
+  const host = { 'x-host-token': room.hostToken };
+  assert.equal(room.stagePin, '2468', '建房回傳舞台觀眾 PIN');
+  const stage = { 'x-stage-pin': room.stagePin };
+
+  const join = await api(env, { method: 'POST', path: `/api/rooms/${roomId}/join`, body: { nickname: '甲' } });
+  assert.equal(join.status, 200);
+  await api(env, { method: 'POST', path: `/api/rooms/${roomId}/start`, headers: host });
+
+  // 無 PIN／錯 PIN／格式錯誤／拿主持權杖當 PIN 皆不可讀取舞台快照
+  const noPin = await api(env, { path: `/api/rooms/${roomId}/stage` });
+  assert.equal(noPin.status, 401);
+  assert.equal(noPin.body.code, 'BAD_STAGE_PIN');
+  assert.equal((await api(env, { path: `/api/rooms/${roomId}/stage`, headers: { 'x-stage-pin': '0000' } })).status, 401);
+  assert.equal((await api(env, { path: `/api/rooms/${roomId}/stage`, headers: { 'x-stage-pin': '12' } })).status, 401);
+  assert.equal((await api(env, { path: `/api/rooms/${roomId}/stage`, headers: { 'x-stage-pin': room.hostToken } })).status, 401);
+  const stageSnap = await api(env, { path: `/api/rooms/${roomId}/stage`, headers: stage });
+  assert.equal(stageSnap.status, 200);
+  assert.equal(stageSnap.body.snapshot.role, 'stage');
+  assert.match(stageSnap.body.joinUrl, new RegExp(`/play\\?room=${roomId}$`), '舞台快照附帶正確的加入連結');
+  assert.equal(stageSnap.body.snapshot.playersCount, 1);
+  assert.equal('players' in stageSnap.body.snapshot, false);
+  assert.equal('hostTokenHash' in stageSnap.body.snapshot, false);
+  assert.equal('stagePinHash' in stageSnap.body.snapshot, false);
+  assert.equal(JSON.stringify(stageSnap.body).includes(room.stagePin), false, '快照不回傳舞台 PIN');
+
+  // 舞台端可用 PIN 取得加入 QR Code（不需主持權杖）；錯 PIN 不可取得
+  const stageQr = await api(env, { path: `/api/rooms/${roomId}/qr`, headers: stage });
+  assert.equal(stageQr.status, 200);
+  assert.equal(stageQr.body.ok, true);
+  assert.ok(stageQr.body.dataUrl.startsWith('data:image/png;base64,'));
+  assert.match(stageQr.body.joinUrl, new RegExp(`/play\\?room=${roomId}$`));
+  const wrongStageQr = await api(env, { path: `/api/rooms/${roomId}/qr`, headers: { 'x-stage-pin': '0000' } });
+  assert.equal(wrongStageQr.status, 401);
+  assert.equal(wrongStageQr.body.code, 'BAD_STAGE_PIN');
+  assert.equal((await api(env, { path: `/api/rooms/${roomId}/qr` })).status, 401);
+
+  // 抽號後舞台輪詢可取得同一個 number:drawn 與 pendingDraw
+  const draw = await api(env, { method: 'POST', path: `/api/rooms/${roomId}/draw`, headers: host, body: { drawId: 'stage-d1' } });
+  assert.equal(draw.status, 200);
+  const pollStage = await api(env, { path: `/api/rooms/${roomId}/poll`, query: { lastSeq: '0' }, headers: stage });
+  assert.equal(pollStage.status, 200);
+  assert.equal(pollStage.body.role, 'stage');
+  const ev = pollStage.body.events.find((e) => e.type === 'number:drawn');
+  assert.ok(ev);
+  assert.equal(ev.payload.number, draw.body.number);
+  assert.equal(pollStage.body.snapshot.pendingDraw.revealAt, ev.payload.revealAt);
+  assert.equal(pollStage.body.snapshot.pendingDraw.revealAt, draw.body.snapshot.pendingDraw.revealAt);
+
+  // 舞台 PIN 不可執行主持操作
+  const forbidden = await api(env, { method: 'POST', path: `/api/rooms/${roomId}/draw`, headers: stage, body: { drawId: 'stage-hack' } });
+  assert.equal(forbidden.status, 401);
+  assert.equal(forbidden.body.code, 'BAD_HOST_TOKEN');
+  const forbiddenReset = await api(env, { method: 'POST', path: `/api/rooms/${roomId}/reset`, headers: stage, body: {} });
+  assert.equal(forbiddenReset.status, 401);
+  assert.equal(forbiddenReset.body.code, 'BAD_HOST_TOKEN');
+
+  // 舞台 PIN 不可用來變更 PIN；主持可變更並讓舊 PIN 失效
+  const rotateBad = await api(env, { method: 'POST', path: `/api/rooms/${roomId}/stage-pin`, headers: stage, body: { pin: '1357' } });
+  assert.equal(rotateBad.status, 401);
+  assert.equal(rotateBad.body.code, 'BAD_HOST_TOKEN');
+  const badNewPin = await api(env, { method: 'POST', path: `/api/rooms/${roomId}/stage-pin`, headers: host, body: { pin: '12' } });
+  assert.equal(badNewPin.status, 400);
+  assert.equal(badNewPin.body.code, 'VALIDATION');
+  const rotate = await api(env, { method: 'POST', path: `/api/rooms/${roomId}/stage-pin`, headers: host, body: { pin: '1357' } });
+  assert.equal(rotate.status, 200);
+  assert.equal(rotate.body.stagePin, '1357');
+  const oldStage = await api(env, { path: `/api/rooms/${roomId}/stage`, headers: stage });
+  assert.equal(oldStage.status, 401);
+  assert.equal(oldStage.body.code, 'BAD_STAGE_PIN');
+  const newStage = { 'x-stage-pin': rotate.body.stagePin };
+  assert.equal((await api(env, { path: `/api/rooms/${roomId}/stage`, headers: newStage })).status, 200);
+  assert.equal((await api(env, { path: `/api/rooms/${roomId}/poll`, headers: newStage })).body.role, 'stage');
+
+  // 4 位數 PIN 空間小：同一房同一 IP 錯誤嘗試過多會被限流
+  env.rateLimiter.now = () => 1_700_000_000_000;
+  const bruteIp = '203.0.113.99';
+  for (let i = 0; i < LIMITS.stageFailPerMinute; i++) {
+    const wrong = await api(env, { path: `/api/rooms/${roomId}/stage`, headers: { 'x-stage-pin': '0000' }, ip: bruteIp });
+    assert.equal(wrong.status, 401, `第 ${i + 1} 次錯誤 PIN 應回 401`);
+  }
+  const blocked = await api(env, { path: `/api/rooms/${roomId}/stage`, headers: { 'x-stage-pin': '0000' }, ip: bruteIp });
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.body.code, 'RATE_LIMITED');
+});
+
 test('REST API：場地共用 IP 不互相排擠（輪詢／玩家操作依憑證限流、header 憑證、health 後端資訊）', async () => {
   const env = makeCloud();
   const sharedIp = '203.0.113.7'; // 模擬餐廳／辦公室 Wi-Fi 的單一對外 IP
@@ -540,15 +642,15 @@ test('REST API：過期房間回 404；未知路徑 404；方法錯誤 405；家
   assert.equal((await api(env, { method: 'GET', path: '/api/rooms' })).status, 405);
   assert.equal((await api(env, { method: 'POST', path: '/api/rooms', body: '{bad json' })).status, 400);
 
-  // 家用模式：POST /api/rooms 取得 HOME 與固定權杖（不設 TTL、不受速率限制）
+  // 家用模式：POST /api/rooms 取得 HOME、固定權杖與舞台觀眾 PIN（不設 TTL、不受速率限制）
   const homeBackend = new MemoryCloudBackend();
   const homeStore = new CloudStore({ backend: homeBackend });
   const homeEnv = {
     service: new RoomService({ store: homeStore, mode: 'home' }),
     rateLimiter: new RateLimiter(),
-    fixedRoom: { roomId: 'HOME', hostToken: 'home-token' },
+    fixedRoom: { roomId: 'HOME', hostToken: 'home-token', stagePin: '4321' },
   };
-  const created = await homeEnv.service.createRoom({ roomId: 'HOME', hostToken: 'home-token', settings: engine.DEFAULT_SETTINGS, ttlSeconds: null });
+  const created = await homeEnv.service.createRoom({ roomId: 'HOME', hostToken: 'home-token', stagePin: '4321', settings: engine.DEFAULT_SETTINGS, ttlSeconds: null });
   assert.equal(created.created, true);
   const homeCfg = await api(homeEnv, { path: '/api/config' });
   assert.equal(homeCfg.body.mode, 'home');
@@ -559,8 +661,20 @@ test('REST API：過期房間回 404；未知路徑 404；方法錯誤 405；家
     assert.equal(r.status, 200);
     assert.equal(r.body.roomId, 'HOME');
     assert.equal(r.body.hostToken, 'home-token');
+    assert.equal(r.body.stagePin, '4321');
     assert.equal(r.body.snapshot.expiresAt, null);
   }
+  // 家用版舞台以 PIN 讀取
+  const homeStage = await api(homeEnv, { path: '/api/rooms/HOME/stage', headers: { 'x-stage-pin': '4321' } });
+  assert.equal(homeStage.status, 200);
+  assert.equal(homeStage.body.snapshot.role, 'stage');
+  assert.equal((await api(homeEnv, { path: '/api/rooms/HOME/stage', headers: { 'x-stage-pin': '0000' } })).status, 401);
+  // 主持變更 PIN 後，POST /api/rooms 回傳新的 PIN
+  const homeRotate = await api(homeEnv, { method: 'POST', path: '/api/rooms/HOME/stage-pin', headers: { 'x-host-token': 'home-token' }, body: { pin: '9876' } });
+  assert.equal(homeRotate.status, 200);
+  assert.equal(homeRotate.body.stagePin, '9876');
+  const homeAgain = await api(homeEnv, { method: 'POST', path: '/api/rooms', body: {}, ip: '1.2.3.4' });
+  assert.equal(homeAgain.body.stagePin, '9876');
   const homeExport = await api(homeEnv, { path: '/api/export/results', query: { roomId: 'HOME' }, headers: { 'x-host-token': 'home-token' } });
   assert.equal(homeExport.status, 200);
   assert.ok(Buffer.isBuffer(homeExport.body));

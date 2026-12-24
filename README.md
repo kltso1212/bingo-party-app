@@ -3,6 +3,7 @@
 **互動式多人 BINGO 遊戲系統** — 主持人用大螢幕投影抽號，賓客用手機掃 QR Code 加入，即時同步聽牌、按下 BINGO 搶名額，把尾牙、派對與聚會的氣氛炒到最高點！
 
 - 🎤 **主持畫面**：大螢幕抽號舞台、即時抽號動畫、彩帶與音效、玩家／聽牌／BINGO 計數、中獎名單與即時動態
+- 📺 **唯讀舞台投影（觀眾模式）**：主持建立房間時設定 4 位數 PIN；另一台投影機／副螢幕開啟 `/stage` 輸入房號＋PIN 即可觀看公開投影狀態與同步抽號動畫，不具任何遊戲操作權限
 - 📱 **玩家畫面**：掃碼或輸入房號加入、專屬 BINGO 卡片、手動標記、聽牌提示、BINGO 按鈕搶位
 - ⚖️ **權威判定**：抽號、標記、聽牌、BINGO 資格、中獎順序、結束條件全部由後端判定，前端只負責顯示與上報操作
 - 📊 **Excel 匯出**：一鍵下載中獎名單與已抽號碼（`.xlsx`，兩個工作表）
@@ -35,7 +36,7 @@
 
 ## 遊戲玩法
 
-1. **主持人建立房間並投影畫面**：選擇盤面、數字範圍、勝出條件與中獎名額；畫面會顯示 6 碼房號（家用版為 `HOME`）與 QR Code。
+1. **主持人建立房間並投影畫面**：選擇盤面、數字範圍、勝出條件與中獎名額，並設定 4 位數的舞台觀眾 PIN（雲端版開房表單可預填隨機 PIN 或自行修改；家用版由伺服器啟動時產生並顯示在主持畫面）；畫面會顯示 6 碼房號（家用版為 `HOME`）與 QR Code。若使用獨立投影螢幕，直接開啟首頁的舞台投影入口或 `/stage`，輸入房號與 PIN 即可觀看唯讀投影畫面（舞台大廳也會顯示加入 QR Code）。
 2. **賓客加入大廳**：手機掃描 QR Code 或輸入房號，填寫暱稱即可加入；此時尚未發卡。
 3. **主持人按下「開始遊戲」**：系統為每位玩家發放專屬 BINGO 卡片，並開放抽號。
 4. **抽號與標記**：主持人抽出號碼，玩家手機上被抽出的號碼會亮起；玩家手動點擊亮起的格子完成連線（只有被抽出的號碼才能標記）。
@@ -92,17 +93,19 @@ npm start
 啟動後終端機會列出：
 
 - **主持畫面**：`http://localhost:3000/host`（另列出區網網址，例如 `http://192.168.8.49:3000/host`）
+- **唯讀舞台投影（觀眾模式）**：由首頁入口開啟 `/stage`（或直接開 `/stage?room=HOME`），輸入房號 `HOME` 與主持畫面顯示的 4 位舞台 PIN 即可觀看；PIN 不會放在網址，重新啟動伺服器後會重新產生並顯示在主持畫面。舞台大廳會顯示加入房間的 QR Code，方便賓客直接掃碼加入
 - **玩家加入**：`http://<區網IP>:3000/play`（或直接掃描主持畫面的 QR Code）
 - **SQLite 資料庫**：`./data/bingo.db`（可用 `DB_PATH` 覆寫）
 
 運作方式：
 
-- 主持畫面自動取得固定的 `HOME` 房與本次啟動的 `hostToken`，重新整理分頁後自動恢復。
+- 主持畫面自動取得固定的 `HOME` 房、本次啟動的 `hostToken` 與舞台觀眾 PIN，重新整理分頁後自動恢復；主持也可在畫面上隨時更新 PIN（舊 PIN 立即失效，已連線的舞台會自動回到登入畫面）。
 - 玩家掃 QR Code 或輸入連結，填暱稱加入；憑證存在瀏覽器 `localStorage`，重新整理可自動回到遊戲。
 - 家用版前端使用 WebSocket（`/ws`），操作即時廣播；SQLite 交易確保狀態一致。
 - 主持畫面若以 `localhost`／`127.0.0.1` 開啟，QR Code 會自動改用區網 IP，手機才能掃碼連線（優先選擇 Wi-Fi／實體網卡，排除虛擬網卡與 `169.254.x.x`）。
-- 多個主持畫面（例如手機操作＋電腦投影）共用伺服器的抽號揭曉時間（約 950ms）；非抽號端也會同步播放滾動動畫後才顯示新號碼，重新整理或晚到則直接顯示最新號碼、不重播舊動畫。
-- 重新啟動伺服器會沿用既有房間與局數，但會產生新的 `hostToken`；主持畫面會自動重新取得。
+- 多個主持畫面（例如手機操作＋電腦投影）與唯讀舞台共用伺服器的抽號揭曉時間（約 950ms）；非抽號端也會同步播放滾動動畫後才顯示新號碼，重新整理或晚到則直接顯示最新號碼、不重播舊動畫。
+- 舞台端沒有開始、抽號、結束、重置或改設定等操作，也讀不到玩家名單與手牌；路由為 `GET /api/rooms/:id/stage`（`X-Stage-Pin` 標頭，回傳 `{ snapshot, joinUrl }`）、`GET /api/rooms/:id/qr`（舞台以 `X-Stage-Pin` 取得加入 QR Code）與 WebSocket `stage:auth`（`{ pin }`）。PIN 外流或需更換時，主持可呼叫 `POST /api/rooms/:id/stage-pin`（`X-Host-Token`，body `{ pin }`）或直接使用主持畫面的「更新 PIN」，舊 PIN 立即失效並切斷既有舞台連線。
+- 重新啟動伺服器會沿用既有房間與局數，但會產生新的 `hostToken` 與舞台 PIN；主持畫面會自動重新取得。
 
 #### 家用版 Docker 部署
 
@@ -152,8 +155,9 @@ npm run start:cloud
 ```
 
 - 首頁：`http://localhost:3100/`（埠號被佔用會自動遞增；可用 `PORT` 指定）
-- `/host` 無憑證時顯示「建立新房間」表單，建立後網址變為 `/host?room=XXXXXX`
+- `/host` 無憑證時顯示「建立新房間」表單（含 4 位舞台觀眾 PIN，會預填一組隨機數字，可自行修改），建立後網址變為 `/host?room=XXXXXX`；主持畫面可查看與更新 PIN
 - 玩家加入：`/play?room=XXXXXX` 或首頁輸入 6 碼房號
+- 唯讀舞台：首頁有舞台投影入口，或直接開啟 `/stage` 輸入房號與 4 位舞台 PIN（重新整理會沿用分頁 `sessionStorage` 內的房號／PIN 自動重連；大廳顯示加入 QR Code）
 - 未設定 Upstash／KV 時使用記憶體後端，重啟後資料消失，僅供流程驗證
 
 #### 部署到 Vercel
@@ -165,7 +169,7 @@ npm run start:cloud
 3. **區域建議**：將 Vercel Functions 執行區域與 Upstash Redis Primary Region 設在同一個、且離活動場地最近的區域，可大幅降低輪詢延遲。
 4. 部署後檢查 `GET /api/health` 應回傳 `{ ok: true, mode: "cloud", storage: "upstash", persistent: true }`；若為 `storage: "memory"`、`persistent: false`，代表環境變數未生效，資料會跨實例不一致且重啟即失。
 5. 路由由 `vercel.json` 處理：`public/` 為靜態檔，`/host`、`/play` 對應到 HTML，`/api/*` 由 `api/[...route].js` 接手，`/api/export/results` 由 `api/export.js` 接手；全域安全標頭已設定。
-6. 雲端模式前端會自動改用短輪詢（1.2 秒，動作後立即更新；分頁切到背景時暫停輪詢，回到前景立即補一次）。
+6. 雲端模式前端會自動改用短輪詢（1.2 秒，動作後立即更新；分頁切到背景時暫停輪詢，回到前景立即補一次）；唯讀舞台端縮短為 0.6 秒，以盡量對齊 950ms 的抽號揭曉視窗。
 
 > ⚠️ Vercel Serverless 不支援長時間 WebSocket 與本機 SQLite，雲端模式請務必設定 Upstash／KV。
 > 💡 大型活動（數十人以上）請先確認 Vercel 方案與 Upstash 額度：每位玩家約 50 次／分鐘輪詢。
@@ -232,9 +236,9 @@ npm run start:cloud
 
 ### 儲存與安全
 
-- **家用版**：SQLite WAL 模式，所有狀態變更在 `BEGIN IMMEDIATE` 交易內原子執行；`hostToken` 與玩家密鑰只存 SHA-256 雜湊。
-- **雲端版**：每間房以單一 Redis key 保存（TTL 24 小時），以 version CAS + Lua 原子交易處理多人同時標記／搶 BINGO；憑證只放 HTTP 標頭，不進 URL。
-- **速率限制（雲端版）**：建房每 IP 10 次／10 分鐘、`join` 每 IP 600 次／分鐘、輪詢與玩家操作依各憑證獨立計數（避免派對場地共用 IP 互相排擠），超限回傳 `429` + `Retry-After`；家用版不限制。
+- **家用版**：SQLite WAL 模式，所有狀態變更在 `BEGIN IMMEDIATE` 交易內原子執行；`hostToken`、舞台觀眾 PIN（4 位數字）與玩家密鑰只存 SHA-256 雜湊，比對使用時間安全比較；舞台 PIN 欄位於舊資料庫啟動時自動遷移新增。
+- **雲端版**：每間房以單一 Redis key 保存（TTL 24 小時），以 version CAS + Lua 原子交易處理多人同時標記／搶 BINGO；`hostToken`、`X-Stage-Pin`、玩家憑證只放 HTTP 標頭，不進 URL（舞台 PIN 也不放在連結或網址）。舞台快照只含公開投影資訊，不含憑證雜湊、玩家名單或手牌；舞台 PIN 不可執行主持操作，亦不可用來變更 PIN。
+- **速率限制（雲端版）**：建房每 IP 10 次／10 分鐘、`join` 每 IP 600 次／分鐘、輪詢與玩家操作依各憑證獨立計數（避免派對場地共用 IP 互相排擠）；舞台 PIN 驗證每房每 IP 60 次／分鐘、錯誤 PIN 每房每 IP 10 次／分鐘（降低 4 位數暴力猜測）、舞台輪詢每房每 IP 600 次／分鐘（同場地多台投影裝置共用 IP）；超限回傳 `429` + `Retry-After`；家用版不限制。
 - **音效**：Web Audio 合成音效，右上角可切換開關（存在 `localStorage`）；首次互動後解鎖。
 
 ---
@@ -244,7 +248,7 @@ npm run start:cloud
 ```text
 bingo-party-app/
 ├─ server.js            # HTTP 靜態檔、REST API、家用 WebSocket 升級入口、區網 IP 偵測
-├─ ws-hub.js            # 家用版 WebSocket 中樞：主持/玩家驗證、廣播、心跳、lastSeq 補齊
+├─ ws-hub.js            # 家用版 WebSocket 中樞：主持/舞台/玩家驗證、廣播、心跳、lastSeq 補齊
 ├─ cloud-router.js      # 平台無關的 REST 路由（家用與 Vercel 共用）
 ├─ cloud-adapter.js     # Vercel Serverless 轉接 cloud-router
 ├─ room-service.js      # 房間操作層：交易封裝、快照、輪詢、公開資訊
@@ -255,9 +259,9 @@ bingo-party-app/
 ├─ xlsx-lite.js         # 純記憶體 .xlsx Buffer 產生器（無外部相依）
 ├─ rate-limit.js        # 雲端速率限制
 ├─ api/                 # Vercel Functions 入口
-├─ public/              # 前端：首頁、主持畫面、玩家畫面、共用工具與樣式
+├─ public/              # 前端：首頁、主持畫面、唯讀舞台（stage）、玩家畫面、共用工具與樣式
 ├─ scripts/             # 家用 Docker 啟動輔助
-├─ tests/               # node:test 測試（42 項）
+├─ tests/               # node:test 測試（47 項）
 ├─ Dockerfile / docker-compose.yml
 ├─ vercel.json / .env.example
 └─ package.json
@@ -272,7 +276,7 @@ npm test
 # node --test "tests/*.test.js"
 ```
 
-涵蓋引擎規則、房間流程、雲端 REST 與限流、Excel 匯出、WebSocket 重連與 Docker 啟動輔助，共 42 項測試。
+涵蓋引擎規則、房間流程、雲端 REST 與限流、Excel 匯出、WebSocket 重連、舞台觀眾 PIN 權限與抽號揭曉同步、Docker 啟動輔助，共 47 項測試。
 
 ---
 

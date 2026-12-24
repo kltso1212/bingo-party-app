@@ -149,6 +149,7 @@ function serveStatic(req, res, pathname) {
   if (pathname === '/' || pathname === '/index.html') rel = 'index.html';
   else if (pathname === '/host' || pathname === '/host/') rel = 'host.html';
   else if (pathname === '/play' || pathname === '/play/') rel = 'play.html';
+  else if (pathname === '/stage' || pathname === '/stage/') rel = 'stage.html';
   else rel = pathname.replace(/^\/+/, '');
 
   if (rel === 'favicon.ico') {
@@ -269,7 +270,7 @@ function createApp(options = {}) {
   });
   const rateLimiter = mode === 'cloud' ? new RateLimiter({ backend: store.backend || null }) : null;
 
-  let fixedRoom = null; // { roomId:'HOME', hostToken }
+  let fixedRoom = null; // { roomId:'HOME', hostToken, stagePin }
   let hub = null;
 
   const server = http.createServer(async (req, res) => {
@@ -312,6 +313,7 @@ function createApp(options = {}) {
         service,
         rateLimiter,
         fixedRoom,
+        onStagePinChanged: mode === 'home' ? (roomId) => { if (hub) hub.detachStages(roomId); } : null,
         lanOrigin: mode === 'home' ? resolveLanOrigin(server.address() ? server.address().port : 3000, env) : null,
         logger,
       });
@@ -332,10 +334,15 @@ function createApp(options = {}) {
 
   async function start() {
     if (mode === 'home') {
-      fixedRoom = { roomId: 'HOME', hostToken: crypto.randomBytes(24).toString('hex') };
+      fixedRoom = {
+        roomId: 'HOME',
+        hostToken: crypto.randomBytes(24).toString('hex'),
+        stagePin: String(crypto.randomInt(0, 10000)).padStart(4, '0'),
+      };
       await service.ensureFixedRoom({
         roomId: fixedRoom.roomId,
         hostToken: fixedRoom.hostToken,
+        stagePin: fixedRoom.stagePin,
         settings: engine.DEFAULT_SETTINGS,
       });
       hub = new WsHub({ server, service, logger }).attach();
@@ -405,6 +412,7 @@ async function main() {
   console.log('');
   console.log('  ✦ BINGO PARTY · 互動式 BINGO 遊戲 ✦');
   console.log(`  模式：${mode === 'home' ? '家用版（SQLite WAL + WebSocket）' : '網頁版・本機預演（短輪詢 + 24h TTL）'}`);
+  console.log('  舞台投影：開啟 /stage 輸入房號與主持設定的 4 位 PIN 即可觀看（唯讀觀眾模式）。');
   console.log('');
   if (mode === 'home') {
     console.log(`  主持畫面：http://localhost:${port}/host`);
