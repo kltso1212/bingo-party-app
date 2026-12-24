@@ -7,9 +7,9 @@
     settingsSummary, createTransport,
   } = window.Bingo;
 
-  const MIN_ROLL_MS = 950;
+  const MIN_ROLL_MS = 950; // 舞台端收到事件時剩餘時間不足，仍至少完整播一次的滾動時間
   const DRAW_TIMEOUT_MS = 6500;
-  const STAGE_POLL_MS = 600; // 舞台端縮短輪詢間隔，盡量對齊 950ms 的揭曉動畫
+  const STAGE_POLL_MS = 600; // 舞台端縮短輪詢間隔，對齊伺服器 drawRevealMs（1600ms）的揭曉窗口
   const STAGE_QR_RETRY_MS = 3000;
   const STAGE_SESSION_KEY = 'bingo_stage_session';
 
@@ -579,15 +579,26 @@
     return NaN;
   }
 
-  function revealDeadlineFor(payload) {
+  /** 伺服器 payload 的剩餘揭曉時間（以 revealAt - serverNow 抵銷各裝置時鐘誤差） */
+  function serverRemainingMs(payload) {
     const revealAt = toMs(payload && payload.revealAt);
     const serverNow = toMs(payload && payload.serverNow);
     if (Number.isFinite(revealAt) && Number.isFinite(serverNow)) {
-      return Date.now() + Math.max(0, revealAt - serverNow);
+      return Math.max(0, revealAt - serverNow);
     }
     const inMs = Number(payload && payload.revealInMs);
-    if (Number.isFinite(inMs)) return Date.now() + Math.max(0, Math.min(inMs, DRAW_TIMEOUT_MS));
-    return Date.now() + MIN_ROLL_MS;
+    if (Number.isFinite(inMs)) return Math.max(0, inMs);
+    return NaN;
+  }
+
+  function revealDeadlineFor(payload) {
+    const remaining = serverRemainingMs(payload);
+    const now = Date.now();
+    if (Number.isFinite(remaining) && remaining >= MIN_ROLL_MS) {
+      return now + Math.min(remaining, DRAW_TIMEOUT_MS);
+    }
+    // 事件晚到、剩餘時間不足或缺少伺服器時間：由收到當下補播完整一次滾動，不可直接跳到結果
+    return now + Math.min(MIN_ROLL_MS, DRAW_TIMEOUT_MS);
   }
 
   function clearDrawTimers() {
@@ -708,7 +719,6 @@
     const pending = snap.pendingDraw;
     if (!pending || typeof pending.number !== 'number') return;
     const deadline = revealDeadlineFor(pending);
-    if (deadline <= Date.now()) return;
     const idx = Number.isFinite(Number(pending.drawIndex)) ? Number(pending.drawIndex) : null;
     if (drawUI.phase === 'revealed' && idx !== null && idx <= drawUI.drawIndex) return;
 
@@ -742,11 +752,10 @@
       }
       if (idx !== null && !drawUI.drawIndex) drawUI.drawIndex = idx;
       armReveal(payload, deadline);
-      if (deadline <= Date.now()) finishReveal(payload);
       return;
     }
 
-    if (deadline <= Date.now()) return;
+    // 輪詢晚到（伺服器揭曉時間已過）仍完整播一次滾動動畫，不可直接跳到最新號碼
     startRemoteRolling(payload, deadline);
   }
 

@@ -184,6 +184,7 @@ test('REST API：config / meta / 建房 201 與 24h 有效期 / 單 IP 建房速
   assert.equal(cfg.status, 200);
   assert.equal(cfg.body.mode, 'cloud');
   assert.equal(cfg.body.realtime, 'poll');
+  assert.equal(cfg.body.drawRevealMs, 1600);
   assert.equal(cfg.body.expiryHours, 24);
   assert.equal(cfg.body.exportEnabled, true);
 
@@ -319,7 +320,7 @@ test('REST API：完整遊玩流程（建房 → 加入 → 設定 → 開始 �
   const drawnEvents = pollHost.body.events.filter((e) => e.type === 'number:drawn');
   // 同 drawId 的重送不應產生額外事件
   assert.equal(drawnEvents.length, draws);
-  assert.ok(drawnEvents.every((e) => e.payload.revealInMs >= 0 && e.payload.revealInMs <= 950));
+  assert.ok(drawnEvents.every((e) => e.payload.revealInMs >= 0 && e.payload.revealInMs <= 1600));
   assert.ok(drawnEvents.every((e) => typeof e.payload.revealAt === 'string' && typeof e.payload.serverNow === 'string'));
   const feedDrawEvents = pollHost.body.events.filter((e) => e.type === 'feed:event' && e.payload.type === 'draw');
   assert.ok(feedDrawEvents.length > 0);

@@ -9,8 +9,8 @@
   } = window.Bingo;
 
   const CREDS_KEY = 'bingo_host_creds';
-  const MIN_ROLL_MS = 950;       // 抽號滾動最短時間，確保動畫看得到
-  const DRAW_TIMEOUT_MS = 6500;  // 抽號無回應的保險時間
+  const DEFAULT_DRAW_REVEAL_MS = 1600; // 與後端 DRAW_REVEAL_MS 一致；實際值優先讀 /api/config
+  const DRAW_TIMEOUT_MS = 6500;        // 抽號無回應的保險時間
 
   const state = {
     config: null,
@@ -1192,6 +1192,11 @@
     return NaN;
   }
 
+  function drawRevealMs() {
+    const configured = Number(state.config && state.config.drawRevealMs);
+    return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_DRAW_REVEAL_MS;
+  }
+
   /** 由伺服器 payload 換算本地揭曉截止時間（用伺服器時間差可避開各裝置本機時鐘誤差） */
   function revealDeadlineFor(payload) {
     const revealAt = toMs(payload && payload.revealAt);
@@ -1201,7 +1206,7 @@
     }
     const inMs = Number(payload && payload.revealInMs);
     if (Number.isFinite(inMs)) return Date.now() + Math.max(0, Math.min(inMs, DRAW_TIMEOUT_MS));
-    return Date.now() + MIN_ROLL_MS;
+    return Date.now() + Math.min(drawRevealMs(), DRAW_TIMEOUT_MS);
   }
 
   function updateDrawBoxIdle(snap) {

@@ -103,7 +103,7 @@ npm start
 - 玩家掃 QR Code 或輸入連結，填暱稱加入；憑證存在瀏覽器 `localStorage`，重新整理可自動回到遊戲。
 - 家用版前端使用 WebSocket（`/ws`），操作即時廣播；SQLite 交易確保狀態一致。
 - 主持畫面若以 `localhost`／`127.0.0.1` 開啟，QR Code 會自動改用區網 IP，手機才能掃碼連線（優先選擇 Wi-Fi／實體網卡，排除虛擬網卡與 `169.254.x.x`）。
-- 多個主持畫面（例如手機操作＋電腦投影）與唯讀舞台共用伺服器的抽號揭曉時間（約 950ms）；非抽號端也會同步播放滾動動畫後才顯示新號碼，重新整理或晚到則直接顯示最新號碼、不重播舊動畫。
+- 多個主持畫面（例如手機操作＋電腦投影）與唯讀舞台共用伺服器的抽號揭曉時間（`drawRevealMs`，預設 1600ms，由 `/api/config` 下發）；非抽號端也會同步播放滾動動畫後才顯示新號碼。舞台端若因輪詢或網路延遲較晚收到事件，仍會由收到當下完整播放一次約 950ms 的滾動動畫才揭曉，不會直接跳到結果；重新整理時若已過揭曉窗口則直接顯示最新號碼、不重播舊動畫。
 - 舞台端沒有開始、抽號、結束、重置或改設定等操作，也讀不到玩家名單與手牌；路由為 `GET /api/rooms/:id/stage`（`X-Stage-Pin` 標頭，回傳 `{ snapshot, joinUrl }`）、`GET /api/rooms/:id/qr`（舞台以 `X-Stage-Pin` 取得加入 QR Code）與 WebSocket `stage:auth`（`{ pin }`）。PIN 外流或需更換時，主持可呼叫 `POST /api/rooms/:id/stage-pin`（`X-Host-Token`，body `{ pin }`）或直接使用主持畫面的「更新 PIN」，舊 PIN 立即失效並切斷既有舞台連線。
 - 重新啟動伺服器會沿用既有房間與局數，但會產生新的 `hostToken` 與舞台 PIN；主持畫面會自動重新取得。
 
@@ -169,7 +169,7 @@ npm run start:cloud
 3. **區域建議**：將 Vercel Functions 執行區域與 Upstash Redis Primary Region 設在同一個、且離活動場地最近的區域，可大幅降低輪詢延遲。
 4. 部署後檢查 `GET /api/health` 應回傳 `{ ok: true, mode: "cloud", storage: "upstash", persistent: true }`；若為 `storage: "memory"`、`persistent: false`，代表環境變數未生效，資料會跨實例不一致且重啟即失。
 5. 路由由 `vercel.json` 處理：`public/` 為靜態檔，`/host`、`/play` 對應到 HTML，`/api/*` 由 `api/[...route].js` 接手，`/api/export/results` 由 `api/export.js` 接手；全域安全標頭已設定。
-6. 雲端模式前端會自動改用短輪詢（1.2 秒，動作後立即更新；分頁切到背景時暫停輪詢，回到前景立即補一次）；唯讀舞台端縮短為 0.6 秒，以盡量對齊 950ms 的抽號揭曉視窗。
+6. 雲端模式前端會自動改用短輪詢（1.2 秒，動作後立即更新；分頁切到背景時暫停輪詢，回到前景立即補一次）；唯讀舞台端縮短為 0.6 秒，並搭配 1600ms 的抽號揭曉窗口（每次抽號仍只是一個原子操作，不拆成開始／完成兩階段）與舞台端晚到補播機制，降低 serverless 延遲造成動畫被吃掉或慢半拍的機會。
 
 > ⚠️ Vercel Serverless 不支援長時間 WebSocket 與本機 SQLite，雲端模式請務必設定 Upstash／KV。
 > 💡 大型活動（數十人以上）請先確認 Vercel 方案與 Upstash 額度：每位玩家約 50 次／分鐘輪詢。

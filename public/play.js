@@ -527,7 +527,10 @@
     if (state.pendingDraws.has(number) || state.drawnSet.has(number)) return;
 
     // 主持畫面抽號動畫尚未播完：先不亮起／不公佈，等 revealInMs 過後才顯示
-    const delay = Math.max(0, Math.min(Number(payload.revealInMs) || 0, 2000));
+    // 上限跟伺服器 drawRevealMs 一致，避免輪詢晚到時多等一段時間
+    const configured = Number(state.config && state.config.drawRevealMs);
+    const maxDelay = Number.isFinite(configured) && configured > 0 ? configured : 1600;
+    const delay = Math.max(0, Math.min(Number(payload.revealInMs) || 0, maxDelay));
     if (delay <= 0) {
       applyDrawPayload(payload);
       return;

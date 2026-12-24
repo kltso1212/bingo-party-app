@@ -882,6 +882,10 @@
 
     async draw(drawId) {
       const out = await api('POST', `${this._baseRoom()}/draw`, { headers: this._hostHeaders(), body: { drawId } });
+      // 抽號回應已附帶 pendingDraw 快照：立即套用以對齊揭曉時間，不必等下一個輪詢
+      if (out && out.snapshot) {
+        this._dispatch({ type: 'room:snapshot', seq: out.snapshot.seq, payload: out.snapshot });
+      }
       this.kick();
       return out;
     }

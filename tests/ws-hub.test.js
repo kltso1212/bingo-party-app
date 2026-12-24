@@ -291,7 +291,7 @@ test('WebSocket：玩家重連會取代舊連線（close 4001），host 以 last
   await host2.waitFor((m) => m.type === 'room:snapshot');
   const missed = await host2.waitFor((m) => m.type === 'number:drawn');
   assert.equal(missed.payload.number, d.res.number);
-  assert.ok(missed.payload.revealInMs >= 0 && missed.payload.revealInMs <= 950);
+  assert.ok(missed.payload.revealInMs >= 0 && missed.payload.revealInMs <= 1600);
   const drawFeed = await host2.waitFor((m) => m.type === 'feed:event' && m.payload.type === 'draw');
   assert.equal('number' in drawFeed.payload.payload, false, 'feed 事件不含抽出號碼');
   assert.ok(!('number' in (host2.messages.find((m) => m.type === 'room:snapshot').payload.feed.find((e) => e.type === 'draw').payload)));
@@ -318,7 +318,7 @@ test('WebSocket：兩個主持端收到同一抽號事件與 pendingDraw，可�
   assert.equal(evA.payload.drawIndex, evB.payload.drawIndex);
   assert.equal(evA.payload.revealAt, evB.payload.revealAt, '兩台主持端共用同一個揭曉截止時間');
   assert.ok(evA.payload.revealAt && evA.payload.serverNow);
-  assert.ok(evA.payload.revealInMs >= 0 && evA.payload.revealInMs <= 950);
+  assert.ok(evA.payload.revealInMs >= 0 && evA.payload.revealInMs <= 1600);
 
   const snapB = await hostB.waitFor((m) => m.type === 'room:snapshot' && m.payload.drawnCount === 1);
   assert.ok(snapB.payload.pendingDraw, '抽號中的主持快照附帶 pendingDraw，前端可據此對齊動畫');
@@ -423,6 +423,7 @@ test('家用伺服器 HTTP：/api/config、/api/rooms 回 HOME 與 hostToken、Q
   const cfg = await (await fetch(`${base}/api/config`)).json();
   assert.equal(cfg.mode, 'home');
   assert.equal(cfg.realtime, 'ws');
+  assert.equal(cfg.drawRevealMs, 1600, '前端與伺服器共用抽號揭曉時間');
 
   const created = await (await fetch(`${base}/api/rooms`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
   assert.equal(created.roomId, 'HOME');

@@ -10,8 +10,12 @@ const logic = require('./room-logic');
 const { GameError } = require('./game-error');
 
 const FEED_LIMIT = 80;
-/** 抽號揭曉動畫時間（毫秒）：主持畫面動畫播完前，不向玩家公佈新抽出的號碼 */
-const DRAW_REVEAL_MS = 950;
+/**
+ * 抽號揭曉動畫時間（毫秒）：主持畫面動畫播完前，不向玩家公佈新抽出的號碼。
+ * 雲端版舞台端每 600ms 輪詢一次，1600ms 窗口可吸收一次輪詢加上 serverless／Redis 延遲；
+ * 舞台端若仍晚到，會由收到事件當下補播完整一次動畫（見 public/stage.js）。
+ */
+const DRAW_REVEAL_MS = 1600;
 
 /** 即時動態 payload：抽號事件不帶抽出號碼（號碼只透過 number:drawn 與主持畫面動畫呈現） */
 function publicFeedPayload(type, payload) {
@@ -626,6 +630,7 @@ class RoomService {
 
 module.exports = {
   RoomService,
+  DRAW_REVEAL_MS,
   buildPlayerView,
   buildHostSnapshot,
   buildStageSnapshot,

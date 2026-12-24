@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const engine = require('../bingo-engine');
 const { HomeSqliteStore } = require('../store');
-const { RoomService } = require('../room-service');
+const { RoomService, DRAW_REVEAL_MS } = require('../room-service');
 
 const HOST = 'host-token-test';
 
@@ -443,7 +443,7 @@ test('輪詢 poll：lastSeq 增量、主持與玩家視角', async () => {
   assert.ok(types.includes('number:drawn'));
   const drawnEv = hostPoll.events.find((e) => e.type === 'number:drawn');
   assert.equal(drawnEv.payload.number, d.res.number);
-  assert.ok(drawnEv.payload.revealInMs >= 0 && drawnEv.payload.revealInMs <= 950, '附帶主持動畫剩餘揭曉時間');
+  assert.ok(drawnEv.payload.revealInMs >= 0 && drawnEv.payload.revealInMs <= DRAW_REVEAL_MS, '附帶主持動畫剩餘揭曉時間');
   assert.ok(drawnEv.payload.drawnNumbers.includes(d.res.number));
   const pollFeedDraw = hostPoll.events.find((e) => e.type === 'feed:event' && e.payload.type === 'draw');
   assert.equal('number' in pollFeedDraw.payload.payload, false, 'feed 事件不帶抽出號碼');
@@ -482,28 +482,34 @@ test('抽號揭曉時間：事件與主持快照共用 revealAt／serverNow／pe
   await service.startGame('HOME', HOST);
 
   const draw = await service.draw('HOME', HOST, 'draw-sync-1');
-  const revealAt = new Date(nowMs + 950).toISOString();
+  const revealAt = new Date(nowMs + DRAW_REVEAL_MS).toISOString();
   assert.equal(draw.hostSnapshot.serverNow, new Date(nowMs).toISOString());
-  assert.ok(draw.hostSnapshot.pendingDraw, '抽號後 950ms 內快照附帶 pendingDraw');
+  assert.ok(draw.hostSnapshot.pendingDraw, `抽號後 ${DRAW_REVEAL_MS}ms 內快照附帶 pendingDraw`);
   assert.equal(draw.hostSnapshot.pendingDraw.number, draw.res.number);
   assert.equal(draw.hostSnapshot.pendingDraw.drawIndex, 1);
   assert.equal(draw.hostSnapshot.pendingDraw.revealAt, revealAt);
   assert.equal(draw.hostSnapshot.pendingDraw.serverNow, new Date(nowMs).toISOString());
-  assert.equal(draw.hostSnapshot.pendingDraw.revealInMs, 950);
+  assert.equal(draw.hostSnapshot.pendingDraw.revealInMs, DRAW_REVEAL_MS);
 
-  // 400ms 後輪詢：事件與快照都只剩 550ms，且共用同一個 revealAt
+  // 400ms 後輪詢：事件與快照共用同一個 revealAt，剩餘時間同步遞減
   nowMs += 400;
   const polled = await service.poll('HOME', { lastSeq: 0, hostToken: HOST });
   const ev = polled.events.find((e) => e.type === 'number:drawn');
   assert.ok(ev);
   assert.equal(ev.payload.revealAt, revealAt);
   assert.equal(ev.payload.serverNow, new Date(nowMs).toISOString());
-  assert.equal(ev.payload.revealInMs, 550);
+  assert.equal(ev.payload.revealInMs, DRAW_REVEAL_MS - 400);
   assert.equal(polled.snapshot.pendingDraw.revealAt, revealAt);
-  assert.equal(polled.snapshot.pendingDraw.revealInMs, 550);
+  assert.equal(polled.snapshot.pendingDraw.revealInMs, DRAW_REVEAL_MS - 400);
 
-  // 累計 1000ms 後（超過 950ms）：快照不再有 pendingDraw，直接呈現最新號碼
+  // 累計 1000ms（超過舊版 950ms，但仍在延長後的窗口內）：pendingDraw 仍在，讓舞台有足夠時間對齊
   nowMs += 600;
+  const mid = await service.getHostSnapshot('HOME', HOST);
+  assert.ok(mid.pendingDraw, '延長窗口內仍保留 pendingDraw');
+  assert.equal(mid.pendingDraw.revealInMs, DRAW_REVEAL_MS - 1000);
+
+  // 超過揭曉窗口後：快照不再有 pendingDraw，直接呈現最新號碼
+  nowMs += DRAW_REVEAL_MS - 1000 + 50;
   const after = await service.getHostSnapshot('HOME', HOST);
   assert.equal(after.pendingDraw, null);
   assert.ok(after.drawnNumbers.includes(draw.res.number));

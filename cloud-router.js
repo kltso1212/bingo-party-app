@@ -26,6 +26,7 @@ const engine = require('./bingo-engine');
 const logic = require('./room-logic');
 const { GameError } = require('./game-error');
 const { buildResultsXlsx } = require('./results-export');
+const { DRAW_REVEAL_MS } = require('./room-service');
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_CODE_LENGTH = 6;
@@ -173,6 +174,7 @@ function configPayload(service) {
     mode,
     realtime: mode === 'home' ? 'ws' : 'poll',
     pollIntervalMs: 1200,
+    drawRevealMs: DRAW_REVEAL_MS,
     expiryHours: mode === 'cloud' ? Math.round((service.store.ttlSeconds || 86400) / 3600) : null,
     exportEnabled: true,
     wsPath: '/ws',
