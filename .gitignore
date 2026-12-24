@@ -6,6 +6,7 @@ data/
 *.db-shm
 .vercel
 repomix-output.xml
+PLAN.md
 *.log
 
 .vercel
