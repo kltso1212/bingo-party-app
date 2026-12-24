@@ -8,6 +8,9 @@
     "start": "node server.js",
     "start:cloud": "node server.js --mode=cloud",
     "test": "node --test \"tests/*.test.js\"",
+    "docker:up": "node scripts/docker-home.js up",
+    "docker:down": "node scripts/docker-home.js down",
+    "docker:logs": "node scripts/docker-home.js logs",
     "vercel:dev": "vercel dev"
   },
   "dependencies": {

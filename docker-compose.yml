@@ -2,6 +2,7 @@ services:
   bingo:
     build: .
     image: bingo-party-app:latest
+    init: true
     ports:
       - "${PORT:-3000}:3000"
     environment:
@@ -9,13 +10,20 @@ services:
       HOST: 0.0.0.0
       PORT: 3000
       DB_PATH: /app/data/bingo.db
-      # 主持人在主機以 http://localhost:3000/host 開啟時，QR Code 要指向手機可連的區網網址。
-      # 容器內自動偵測只會得到 Docker 內部 IP；請填入主機區網位址，例如：
-      #   LAN_ORIGIN=http://192.168.1.20:3000 docker compose up -d
+      # 主持人在主機以 http://localhost:${PORT:-3000}/host 開啟時，QR Code 要指向手機可連的區網網址。
+      # 容器內自動偵測只會得到 Docker 內部 IP；建議直接執行 npm run docker:up（會自動偵測並帶入），
+      # 或在專案根目錄 .env 設定 LAN_ORIGIN=http://192.168.1.20:${PORT:-3000} 後執行 docker compose up -d --build。
       LAN_ORIGIN: ${LAN_ORIGIN:-}
     volumes:
       - bingo-data:/app/data
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   bingo-data:

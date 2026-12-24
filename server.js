@@ -408,9 +408,12 @@ async function main() {
   console.log('');
   if (mode === 'home') {
     console.log(`  主持畫面：http://localhost:${port}/host`);
-    const lan = getLanUrls(port);
+    const lanOverride = String(process.env.LAN_ORIGIN || '').trim().replace(/\/+$/, '');
+    const lan = lanOverride ? [lanOverride] : getLanUrls(port);
     if (lan.length > 0) {
-      console.log('  區網連線網址（手機請連同一個 Wi-Fi）：');
+      console.log(lanOverride
+        ? '  區網連線網址（LAN_ORIGIN 覆寫；手機請連同一個 Wi-Fi）：'
+        : '  區網連線網址（手機請連同一個 Wi-Fi）：');
       for (const u of lan) {
         console.log(`    • 主持畫面 ${u}/host`);
         console.log(`    • 玩家加入 ${u}/play  （掃描主持畫面 QR Code 即可加入）`);

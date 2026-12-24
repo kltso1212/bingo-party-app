@@ -64,7 +64,7 @@ npm run start:cloud
 | `HOST` | 監聽位址；家用版預設 `0.0.0.0` 讓手機可連，雲端本機預演預設 `127.0.0.1` | 依模式 |
 | `PORT` | 起始埠號（被佔用時自動往後嘗試） | `3000` |
 | `DB_PATH` | 家用版 SQLite 檔案路徑 | `./data/bingo.db` |
-| `LAN_ORIGIN` | 家用版 QR Code 區網網址覆寫（容器內自動偵測只會得到 Docker 內部 IP；例如 `http://192.168.1.20:3000`） | 自動偵測區網 IP |
+| `LAN_ORIGIN` | 家用版 QR Code 區網網址覆寫（容器內自動偵測只會得到 Docker 內部 IP；例如 `http://192.168.1.20:3000`；`npm run docker:up` 會自動偵測帶入） | 自動偵測區網 IP |
 | `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | 雲端版 Upstash Redis REST 後端 | 未設定 → 記憶體後端 |
 | `KV_REST_API_URL` / `KV_REST_API_TOKEN` | 或使用 Vercel KV 變數名稱（擇一） | — |
 
@@ -116,7 +116,9 @@ bingo-party-app/
 │  ├─ play.html / play.js      # 玩家加入（加入、卡片、聽牌、BINGO）
 │  ├─ common.js                # 共用工具、音效、彩帶、WsTransport、PollTransport
 │  └─ styles.css               # 深色金邊舞台樣式
-├─ tests/               # node:test 測試（39 項）
+├─ scripts/
+│  └─ docker-home.js     # 家用 Docker 啟動輔助（自動偵測主機區網 IP 並帶入 LAN_ORIGIN）
+├─ tests/               # node:test 測試（42 項）
 ├─ Dockerfile / docker-compose.yml / .dockerignore   # 容器化（家用版）
 ├─ vercel.json / .vercelignore
 ├─ .env.example
@@ -230,32 +232,51 @@ bingo-party-app/
 
 ## 8. Docker 容器化（家用版；可切換雲端模式）
 
-映像檔預設以家用版啟動（`APP_MODE=home`、`HOST=0.0.0.0`、`PORT=3000`，SQLite 存於 `/app/data/bingo.db` 的 volume `bingo-data`，以非 root 的 `node` 使用者執行，內建 `HEALTHCHECK` 打 `GET /api/health`）。
+映像檔預設以家用版啟動（`APP_MODE=home`、`HOST=0.0.0.0`、`PORT=3000`，SQLite 存於 `/app/data/bingo.db` 的 volume `bingo-data`）。`Dockerfile` 為多階段建置、以非 root 的 `node` 使用者執行、內建 `HEALTHCHECK` 打 `GET /api/health`；`docker-compose.yml` 加上 `init`、log 輪轉（10 MB × 3）與 `no-new-privileges`。
+
+### 8.1 一鍵啟動（推薦，需在主機安裝 Node.js 來執行輔助腳本）
 
 ```bash
-# 方式一：Docker Compose（推薦）
-docker compose up -d --build
+npm run docker:up      # 自動偵測主機區網 IP → 帶入 LAN_ORIGIN → docker compose up -d --build
+npm run docker:logs    # 跟隨容器日誌（Ctrl+C 只離開日誌，不會停止容器）
+npm run docker:down    # 停止並移除容器（保留 bingo-data volume）
+```
 
-# 方式二：Docker CLI
+`docker:up` 會先讀取專案根目錄的 `.env`（若存在；shell 環境變數優先），自動把主機區網網址帶入 `LAN_ORIGIN`，完成後直接印出主持與玩家網址。若想自行指定埠號或區網網址，在 `.env` 設定（兩個埠號請保持一致）：
+
+```dotenv
+PORT=3000
+LAN_ORIGIN=http://192.168.1.20:3000
+```
+
+### 8.2 純 Docker Compose（主機未安裝 Node.js 時）
+
+```bash
+docker compose up -d --build
+docker compose logs -f bingo
+docker compose down          # 保留 volume；加 -v 才會刪除資料庫
+```
+
+或在專案根目錄建立 `.env`（Docker Compose 會自動讀取，且 `.dockerignore` 已排除、不會打包進映像檔）設定 `PORT` 與 `LAN_ORIGIN`，再執行 `docker compose up -d --build`。不設 `LAN_ORIGIN` 時，請改用 `http://<主機區網IP>:<PORT>/host` 開啟主持畫面（Host 標頭即為區網 IP，QR Code 會直接指向該網址）。
+
+### 8.3 Docker CLI
+
+```bash
 docker build -t bingo-party-app:latest .
-docker run -d --name bingo -p 3000:3000 -v bingo-data:/app/data bingo-party-app:latest
+docker run -d --name bingo --init --restart unless-stopped \
+  -p 3000:3000 -v bingo-data:/app/data bingo-party-app:latest
 ```
 
 - 主持畫面：`http://localhost:3000/host`；玩家加入：`http://<主機區網IP>:3000/play`。
-- **QR Code 區網網址**：主持人在主機以 `http://localhost:3000/host` 開啟時，後端會把 QR Code 指向區網網址；但容器內自動偵測只會得到 Docker 內部 IP（如 `172.17.0.x`）。請設定 `LAN_ORIGIN` 為主機的區網網址：
-
-  ```bash
-  LAN_ORIGIN=http://192.168.1.20:3000 docker compose up -d
-  # 或直接以 http://192.168.1.20:3000/host 開啟主持畫面（Host 標頭即區網 IP，不需要 LAN_ORIGIN）
-  ```
-
+- **QR Code 區網網址**：主持人在主機以 `http://localhost:3000/host` 開啟時，後端會把 QR Code 指向區網網址；但容器內自動偵測只會得到 Docker 內部 IP（如 `172.17.0.x`）。請使用 `npm run docker:up` 自動帶入，或設定 `LAN_ORIGIN`，或直接以區網網址開啟主持畫面。啟動日誌也會改印 `LAN_ORIGIN` 的實際網址。
+- **埠號被佔用**：在 `.env` 改 `PORT=8080` 並同步調整 `LAN_ORIGIN`（例如 `http://192.168.1.20:8080`）；容器內部仍固定監聽 3000。
 - 健康檢查：`docker ps` 顯示 `healthy`；或 `curl http://localhost:3000/api/health` 應看到 `"storage":"sqlite","persistent":true`。
-- 資料保存：`docker compose down` 保留 volume；`docker compose down -v` 才會刪除資料庫。備份可複製 volume 或從主持畫面匯出 Excel。
-- 區網連線：`-p 3000:3000` 預設綁定主機所有介面；Windows／macOS 的 Docker Desktop 需開啟同網段裝置可連線的防火牆規則。Linux 上如要讓伺服器偵測到的區網 IP 與主機一致，可改用 `--network host`。
+- 資料保存：`docker compose down` 保留 volume，`docker compose down -v` 才會刪除資料庫。備份請先 `docker compose stop bingo`，再 `docker compose cp bingo:/app/data ./bingo-data-backup`，完成後 `docker compose start bingo`（WAL 模式不建議在寫入中只複製 `bingo.db`）；也可從主持畫面匯出 Excel。
+- 區網連線：`-p 3000:3000` 預設綁定主機所有介面；Windows／macOS 的 Docker Desktop 需允許防火牆放行同網段裝置連線。Linux 上如要讓伺服器偵測到的區網 IP 與主機一致，可改用 `--network host`。
 - 以容器跑雲端模式（短輪詢 + Upstash／Vercel KV，適合預演或自架）：
 
   ```bash
-  docker run -d --name bingo-cloud -p 3100:3000 \
+  docker run -d --name bingo-cloud --init -p 3100:3000 \
     -e APP_MODE=cloud \
     -e UPSTASH_REDIS_REST_URL=https://xxxx.upstash.io \
     -e UPSTASH_REDIS_REST_TOKEN=xxxx \
@@ -293,13 +314,14 @@ npm test
 # node --test "tests/*.test.js"
 ```
 
-目前 39 項全部通過：
+目前 42 項全部通過：
 
 - `tests/bingo-engine.test.js`（15）：卡片生成、FREE、連線/全滿判定、聽牌、設定檢核與正規化、警告、描述文字。
 - `tests/room-service.test.js`（11）：建房、加入檢核（大廳先不發卡）、開始遊戲發卡、設定即時套用、抽號與去重、標記/LISTEN/eligible/BINGO、名額／全員中獎／手動結束、重置封存與舊憑證失效、輪詢、全滿模式。
 - `tests/cloud-router.test.js`（7）：雲端 REST 流程、poll、rate limit（含共用 IP 時依憑證限流與 header 憑證）、TTL、匯出、health 後端資訊等。
 - `tests/results-export.test.js`（4）：xlsx 兩工作表內容與空狀態。
 - `tests/ws-hub.test.js`（4）：WebSocket 完整流程、重連取代（4001）與 lastSeq、家用 HTTP（config/rooms/qr/export）、`LAN_ORIGIN` 覆寫 QR 區網網址；並驗證新加入快照才附帶 `credentials`。
+- `tests/docker-home.test.js`（3）：Docker 啟動輔助的 PORT 解析、`LAN_ORIGIN` 正規化／自動偵測／覆寫優先，以及 compose 環境變數換算。
 
 ---
 
